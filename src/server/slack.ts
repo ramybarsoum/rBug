@@ -70,7 +70,7 @@ export async function postReport(
   r: SlackReport,
 ): Promise<{ ok: boolean; ts: string | null; error?: string }> {
   const mention = r.assigneeSlackId ? `<@${r.assigneeSlackId}>` : null;
-  const heading = r.area ? `${r.tier} — ${r.area}` : `${r.tier} bug report`;
+  const heading = r.area ? `${r.tier}: ${r.area}` : `${r.tier} bug report`;
   const meta = [`*Reporter:* ${slackEscape(r.reporterName)}`];
   if (mention) meta.push(`*Assigned engineer:* ${mention}`);
   if (r.reporterEmail && r.reporterEmail !== r.reporterName) {
