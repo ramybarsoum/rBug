@@ -1,6 +1,6 @@
 {
   "name": "rbug",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A report-a-bug button for your web app. Screenshot in, Linear issue and Slack thread out.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/ramybarsoum/rBug.git" },
@@ -9,10 +9,11 @@
   "bin": { "rbug": "dist/cli/setup.js" },
   "exports": {
     "./server": { "types": "./dist/server/index.d.ts", "default": "./dist/server/index.js" },
+    "./icon.png": "./assets/rBug.png",
     "./client": { "types": "./dist/client/index.d.ts", "default": "./dist/client/index.js" },
     "./react": { "types": "./dist/react/index.d.ts", "default": "./dist/react/index.js" }
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": ["dist", "assets/rBug.png", "README.md", "LICENSE"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",

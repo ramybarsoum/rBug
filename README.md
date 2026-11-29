@@ -1,3 +1,5 @@
+<img src="assets/rBug.png" alt="rBug icon" width="96" height="96">
+
 # rBug
 
 rBug adds a **Report bug** button to your app. A user can describe what went wrong and attach a screenshot. The report creates a Linear issue and a Slack thread. With a Linear webhook, status updates go back to the same thread.
