@@ -14,14 +14,17 @@ export const GET = (request: Request) => rbug.fetch(request);
 export const POST = (request: Request) => rbug.fetch(request);
 `;
 
-export function initNext(): string {
+export function nextRoutePath(): string {
   const app = ['app', join('src', 'app')].find((path) => existsSync(path));
   if (!app) throw new Error('Run this in a Next.js App Router project with app/ or src/app/.');
 
   const routeDir = join(app, 'api', 'bug-report');
   if (existsSync(routeDir)) throw new Error('The api/bug-report directory already exists. See the README for manual setup.');
 
-  const file = join(routeDir, '[[...path]]', 'route.ts');
+  return join(routeDir, '[[...path]]', 'route.ts');
+}
+
+export function initNext(file = nextRoutePath()): string {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, nextRoute, { flag: 'wx' });
   return file;

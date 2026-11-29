@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { initNext } from './init.js';
+import { initNext, nextRoutePath } from './init.js';
 import {
   createLinearWebhook, getLinearTeamOptions, getLinearViewer, listLinearTeams,
   listSlackChannels, pickDefault, slackAuthTest, upsertEnv,
@@ -9,6 +9,8 @@ import {
 
 type Ask = (prompt: string) => Promise<string>;
 type Env = Record<string, string | undefined>;
+
+class SetupError extends Error {}
 
 async function choose<T extends { name: string }>(
   ask: Ask, prompt: string, items: readonly T[], defaultIndex = -1,
@@ -31,10 +33,10 @@ async function choose<T extends { name: string }>(
 }
 
 async function connect<T>(
-  ask: Ask, prompt: string, validate: (secret: string) => Promise<T>,
+  ask: Ask, prompt: string, validate: (secret: string) => Promise<T>, required = false,
 ): Promise<{ secret: string; info: T } | undefined> {
   for (;;) {
-    const secret = await ask(`${prompt} [Enter to skip]`);
+    const secret = await ask(`${prompt} [Enter to ${required ? 'cancel' : 'skip'}]`);
     if (!secret) return undefined;
     try {
       return { secret, info: await validate(secret) };
@@ -46,25 +48,27 @@ async function connect<T>(
   }
 }
 
-async function setup(ask: Ask): Promise<void> {
+async function setup(ask: Ask, nextRoute: string | undefined): Promise<void> {
   const values: Env = {};
   console.log('Connect Linear and Slack, then save your settings to an env file.');
   console.log('Setup sends data only to Linear, Slack and, if enabled, OpenAI.');
 
+  console.log('1. Connect a Linear team');
   console.log('Create a key in Linear Settings, Security and access, Personal API keys.');
-  const linear = await connect(ask, 'Linear API key', (key) => getLinearViewer(fetch, key));
-  if (!linear) throw new Error('A Linear connection is required.');
+  const linear = await connect(ask, 'Linear API key', (key) => getLinearViewer(fetch, key), true);
+  if (!linear) throw new SetupError('A Linear connection is required.');
   console.log(`Connected to ${linear.info.organization.name} as ${linear.info.name}`);
   const teams = await listLinearTeams(fetch, linear.secret);
   const team = await choose(ask, 'Team for bug reports', teams);
-  if (!team) throw new Error('A Linear team is required.');
+  if (!team) throw new SetupError('A Linear team is required.');
   values.BUG_APP_LINEAR_API_KEY = linear.secret;
   values.BUG_APP_LINEAR_TEAM_ID = team.id;
 
+  console.log('2. Connect a Slack channel');
   console.log('Create a Slack app with a bot token and chat:write, files:write, users:read.email.');
   console.log('Add channels:read and groups:read to list channels. Invite the bot to your channel.');
-  const slack = await connect(ask, 'Slack bot token (xoxb-...)', (token) => slackAuthTest(fetch, token));
-  if (!slack) throw new Error('A Slack connection is required.');
+  const slack = await connect(ask, 'Slack bot token (xoxb-...)', (token) => slackAuthTest(fetch, token), true);
+  if (!slack) throw new SetupError('A Slack connection is required.');
   console.log(`Connected to ${slack.info.team}`);
   const channels = await listSlackChannels(fetch, slack.secret);
   const entries = (channels ?? []).map((channel) => ({
@@ -73,7 +77,7 @@ async function setup(ask: Ask): Promise<void> {
   let channelId = (await choose(ask, 'Slack channel', entries))?.id;
   while (!channelId) {
     const answer = await ask('Slack channel ID (starts with C or G) [Enter to cancel]');
-    if (!answer) throw new Error('A Slack channel is required.');
+    if (!answer) throw new SetupError('A Slack channel is required.');
     if (/^[CG][A-Z0-9]+$/.test(answer)) channelId = answer;
     else console.log('Enter a channel ID starting with C or G.');
   }
@@ -81,12 +85,14 @@ async function setup(ask: Ask): Promise<void> {
   values.BUG_APP_SLACK_CHANNEL_ID = channelId;
   values.BUG_APP_SLACK_WORKSPACE_URL = slack.info.url;
 
+  console.log('3. Save your server settings');
   const advanced = (await ask('Configure optional routing, status sync, and drafts? [y/N]')).toLowerCase() === 'y';
   if (advanced) await configureExtras(ask, linear.secret, team.id, values);
 
   values.BUG_APP_NAME = await ask('App name [Enter to skip]');
   values.BUG_APP_AREAS = await ask('Product areas, comma-separated [Enter to skip]');
-  const path = (await ask('Env file [.env]')) || '.env';
+  const defaultPath = nextRoute ? '.env.local' : '.env';
+  const path = (await ask(`Env file [${defaultPath}]`)) || defaultPath;
 
   let existing = '';
   let creating = false;
@@ -97,10 +103,13 @@ async function setup(ask: Ask): Promise<void> {
     creating = true;
   }
   writeFileSync(path, upsertEnv(existing, values), creating ? { flag: 'wx', mode: 0o600 } : undefined);
-  console.log('Linear team and Slack channel saved.');
-  console.log('1. Mount the handler and connect your user session.');
-  console.log('2. Add the report button.');
-  console.log('3. Restart the server.');
+  console.log(`Saved server settings to ${path}. Keep this file out of Git.`);
+  console.log(`Linear team    ${team.name}`);
+  console.log(`Slack channel  ${channels?.find((channel) => channel.id === channelId)?.name ?? channelId}`);
+  if (nextRoute) console.log(`Created ${initNext(nextRoute)}. Connect getReporter to your user session.`);
+  else console.log('Mount the handler and connect getReporter to your user session.');
+  console.log('Add the report button, restart your server, and send a test report.');
+  console.log('https://github.com/ramybarsoum/rBug#send-your-first-report');
 }
 
 async function configureExtras(ask: Ask, linearKey: string, teamId: string, values: Env): Promise<void> {
@@ -158,10 +167,20 @@ async function main(args: string[]): Promise<void> {
     }
     return;
   }
-  if (args.length !== 1 || args[0] !== 'setup') {
-    console.log('Usage: rbug setup | rbug init next | rbug --help');
+  const isNext = args.length === 2 && args[0] === 'setup' && args[1] === '--next';
+  if (!isNext && (args.length !== 1 || args[0] !== 'setup')) {
+    console.log('Usage: rbug setup [--next] | rbug init next | rbug --help');
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 1;
     return;
+  }
+
+  let nextRoute: string | undefined;
+  if (isNext) {
+    try {
+      nextRoute = nextRoutePath();
+    } catch (error) {
+      throw new SetupError(error instanceof Error ? error.message : 'Could not set up the Next.js route.');
+    }
   }
 
   // Omitting readline output keeps terminal input, including pasted keys, private.
@@ -178,17 +197,17 @@ async function main(args: string[]): Promise<void> {
     await setup(async (prompt) => {
       process.stdout.write(`${prompt}: `);
       const line = await lines.next();
-      if (line.done) throw new Error('Input ended');
+      if (line.done) throw new SetupError('Input ended');
       if (process.stdin.isTTY) process.stdout.write('\n');
       return line.value.trim();
-    });
+    }, nextRoute);
   } finally {
     rl.close();
     process.off('SIGINT', abort);
   }
 }
 
-main(process.argv.slice(2)).catch(() => {
-  console.error('Setup could not finish. Check your connection, answers and env file permissions.');
+main(process.argv.slice(2)).catch((error) => {
+  console.error(error instanceof SetupError ? error.message : 'Setup could not finish. Check your connection, answers and env file permissions.');
   process.exitCode = 1;
 });

@@ -1,3 +1,5 @@
+'use client';
+
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ChangeEvent, CSSProperties, FormEvent } from 'react';
 import type { BugReportBody, BugReportResult, BugAppClientConfig } from '../server/index.js';

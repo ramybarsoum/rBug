@@ -1,47 +1,60 @@
 # rBug
 
-A report-a-bug button for your web app. Screenshot in, Linear issue and Slack thread out.
+rBug adds a **Report bug** button to your app. A user can describe what went wrong and attach a screenshot. The report creates a Linear issue and a Slack thread. With a Linear webhook, status updates go back to the same thread.
 
-Someone on your team hits a bug. They click **Report bug**. rBug captures the page, drafts a description from the screenshot, files a Linear issue, and posts it to a Slack channel with the assigned engineer mentioned. When the issue moves in Linear, the Slack thread gets a reply. When it's fixed, the person who reported it gets pinged.
-
-No database. No separate service. It's one request handler and one React button that live inside the app you already run.
-
-## What you need
-
-- A web app with signed-in users and a server you control (Node 20+, or any runtime with standard `Request` and `Response`).
-- A Linear workspace and a personal API key.
-- A Slack app with a bot token.
-- Optional: an OpenAI API key for screenshot drafts.
+Run rBug on your own backend with your app's existing sign-in. It uses your Slack workspace and Linear team. You need access to the host app's code and server configuration.
 
 ## Install
 
-Run these commands from your host app's project directory.
+Run this from the package directory of the app you want to add rBug to. You need Node.js 20 or later.
 
 ```sh
-npm install https://github.com/ramybarsoum/rBug/releases/download/v0.2.0/rbug-0.2.0.tgz
-npx rbug setup
+npm install https://github.com/ramybarsoum/rBug/releases/latest/download/rbug.tgz
 ```
 
-`setup` checks your Linear key and Slack bot token and asks you to choose a Linear team and Slack channel. It saves both connections to your local server env file. Routing, status sync and AI drafts are optional. Keep the env file out of Git and load it in the server runtime. For a deployed app, set those same variables in your hosting provider's secret store.
+The tarball is an npm package. If you downloaded it first, run `npm install /path/to/rbug.tgz` from the same directory.
 
-For a TypeScript Next.js App Router project, run `npx rbug init next` to generate the API route. Wire its `getReporter` to your existing session lookup, then add the button. The generated route rejects reports until you connect the session. Existing routes are preserved.
+## Get your two connections
 
-### Slack app scopes
+1. **Linear.** Open **Settings → Account → Security & Access** and create a personal API key. Limit it to your reporting team if your workspace allows it. The key needs read and write access so rBug can find the team, create issues and write the Slack thread reference. Keep the key ready to paste into the setup prompt. [Linear API key guide](https://linear.app/docs/api-and-webhooks#api-keys)
+2. **Slack.** Open **Create an App**, choose **From an app manifest**, select your workspace and paste the manifest below. Install the app to that workspace, copy its **Bot User OAuth Token** from **OAuth & Permissions**, and invite the bot to the channel you want. [Slack app creation](https://api.slack.com/apps) · [Slack manifest guide](https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests/)
 
-Create a Slack app, add a bot user, and give it these scopes:
+```yaml
+display_information:
+  name: rBug
+features:
+  bot_user:
+    display_name: rBug
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - files:write
+      - users:read.email
+      - channels:read
+      - groups:read
+```
 
-| Scope | Why |
-|---|---|
-| `chat:write` | Post the report and status replies |
-| `files:write` | Attach screenshots to the thread |
-| `users:read.email` | Mention the assigned engineer and the reporter |
-| `channels:read`, `groups:read` | Optional. Lets `setup` list channels for you to pick from |
+## Run onboarding
 
-Invite the bot to the channel you choose.
+| Host app | Command | What it creates |
+| --- | --- | --- |
+| Next.js App Router with TypeScript | `npx rbug setup --next` | `.env.local` and an API route under `app/` or `src/app/` |
+| Hono, another web server, or a native app backend | `npx rbug setup` | `.env`. Mount the handler on your server after setup. |
+
+Paste each credential when prompted. Type the number beside your **Linear team**, then the number beside your **Slack channel**. When channel listing is unavailable, use the channel ID from Slack's channel details. Keep the default for optional routing, status sync, and AI drafts on your first pass.
+
+The wizard validates the credentials, prints the selected destinations, and writes a local env file. Keep that file out of Git. Load it in your server runtime, then set the same variables in your hosting provider's secret settings for deployment. To rerun connection setup for an existing Next.js route, use `npx rbug setup` and enter `.env.local` when asked where to save.
+
+### Connect a Next.js app
+
+1. Open the generated `app/api/bug-report/[[...path]]/route.ts`, or the equivalent under `src/app/`. Replace the stub in `getReporter` with your existing server-side session lookup. Return the signed-in user's ID and name, and optionally their verified email. Return `null` for signed-out requests.
+2. Import `ReportBugButton` from `rbug/react` and render it in a shared page or layout where signed-in users can reach it. See [Add the button](#add-the-button).
+3. Restart the dev server and [send your first report](#send-your-first-report).
 
 ## Add the server handler
 
-rBug has no auth of its own. You tell it who the signed-in user is with `getReporter`. Return `null` and the request is rejected.
+For servers without a generated route, create the handler in a server-only module. Use `getReporter` to check the host app's session. Requests with no signed-in user receive HTTP 401.
 
 ```ts
 import { createBugApp, configFromEnv } from 'rbug/server';
@@ -108,9 +121,15 @@ Content-Type: application/json
 
 Optionally include `screenshots`, an array of objects with `filename`, `mime` and `base64`. A `201` means at least one destination accepted the report. Read `linear_issue_url`, `slack_posted` and `partial_error` to show the outcome. Keep the Slack and Linear credentials on the backend.
 
+## Send your first report
+
+1. Sign in to your app. Open **Report bug**, remove the captured screenshot if it contains private data, and submit a test description with at least 10 characters.
+2. Check the selected Linear team for a new issue. Check the Slack channel for a thread linking to it.
+3. If you see **Unauthorized**, check that `getReporter` resolves your current session and that the browser is sending the host app's cookie or token. If Slack rejects the report, check the bot's channel membership and scope grants. If Linear rejects it, check the key can write to the selected team.
+
 ## Status sync
 
-To get Linear status changes back into the Slack thread, Linear needs to reach your app. `setup` can create the webhook for you if your key has admin rights. Otherwise create one by hand in Linear (Settings, API, Webhooks) pointing at `https://your-app/api/bug-report/linear-webhook`, with resource type Issues, and put its signing secret in `BUG_APP_LINEAR_WEBHOOK_SECRET`.
+To get Linear status changes back into the Slack thread, Linear needs to reach your app. `setup` can create the webhook for you if your key has admin rights. Otherwise create one by hand in Linear (Settings → Administration → API → Webhooks) pointing at `https://your-app/api/bug-report/linear-webhook`, with resource type Issues, and put its signing secret in `BUG_APP_LINEAR_WEBHOOK_SECRET`.
 
 The thread location is stored in the Linear issue description under a "Slack thread sync" heading. Don't delete that block, or replies stop.
 
