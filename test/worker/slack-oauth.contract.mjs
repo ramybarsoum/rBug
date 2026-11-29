@@ -82,3 +82,24 @@ test('missing or invalid service credentials cannot start an installation', asyn
   const response = await installer.fetch(new Request(origin + '/slack/install?challenge=' + challenge));
   assert.equal(response.status, 503);
 });
+
+test('the website offers a package download and an Add to Slack flow without disclosing its token', async () => {
+  const { call, requests } = setup();
+  const home = await call('/');
+  assert.equal(home.status, 200);
+  assert.match(await home.text(), /href="\/slack\/add">Add to Slack.*releases\/latest\/download\/rbug\.tgz/s);
+  const started = await call('/slack/add');
+  assert.equal(started.status, 302);
+  const redirect = new URL(started.headers.get('location'));
+  assert.equal(redirect.origin, 'https://slack.com');
+  const state = redirect.searchParams.get('state');
+  const cookie = started.headers.get('set-cookie').split(';')[0];
+  const callback = '/slack/callback?code=fixture-code&state=' + state;
+  assert.equal((await call(callback)).status, 400);
+  const result = await call(callback, { headers: { cookie } });
+  assert.equal(result.status, 200);
+  assert.equal(requests.length, 1);
+  const page = await result.text();
+  assert.match(page, /rBug added to Slack/);
+  assert.doesNotMatch(page, /xoxb-|<textarea/);
+});

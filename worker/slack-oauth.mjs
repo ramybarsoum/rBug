@@ -1,5 +1,12 @@
 const origin = 'https://rbug.rbrain.ai';
 const callbackURL = origin + '/slack/callback';
+const repository = 'https://github.com/ramybarsoum/rBug';
+const download = repository + '/releases/latest/download/rbug.tgz';
+const setupInstructions = `<h2>Connect your app</h2>
+<p>In your app’s project directory, install the package and run setup. The setup command opens its own Slack authorization to connect your workspace and prompts for your Linear team.</p>
+<pre><code>npm install ${download}
+npx rbug setup --slack-oauth</code></pre>
+<p><a href="${repository}#run-onboarding">Read the install guide</a></p>`;
 const cookieName = '__Host-rbug-slack-state';
 const scopes = ['chat:write', 'files:write', 'users:read.email', 'users:read', 'channels:read', 'groups:read'];
 const hex64 = /^[a-f0-9]{64}$/;
@@ -22,6 +29,9 @@ function page(title, content, status = 200, headers = {}) {
   return reply(`<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · rBug</title>
 <style>body{font:16px/1.5 system-ui;color:#202124;background:#fafafa;max-width:42rem;margin:12vh auto;padding:0 1rem}
+a{color:#4338ca}.actions{display:flex;flex-wrap:wrap;gap:.75rem}
+.action{padding:.65rem 1rem;border:1px solid #4338ca;border-radius:.5rem;font-weight:600;text-decoration:none}
+.primary{background:#4338ca;color:white}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 textarea{box-sizing:border-box;width:100%;padding:.65rem;border-radius:.4rem;overflow-wrap:anywhere}</style>
 <main><h1>${title}</h1>${content}</main></html>`, status, {
     'content-type': 'text/html; charset=utf-8',
@@ -93,12 +103,14 @@ export function createSlackInstaller(env, { fetcher = fetch, now = Date.now } = 
     return payload && hex64.test(payload.challenge) && Number.isSafeInteger(payload.expires) && payload.expires > now();
   }
 
-  async function start(url) {
-    const challenge = url.searchParams.get('challenge');
+  async function start(url, websiteInstall = false) {
+    const challenge = websiteInstall
+      ? crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '')
+      : url.searchParams.get('challenge');
     if (!challenge || !hex64.test(challenge)) {
       return page('Connect rBug to Slack', '<p>Run <code>npx rbug setup --slack-oauth</code> to start a Slack install from your app project.</p>', 400);
     }
-    const state = await seal(await key, 'slack-state', { challenge, expires: now() + 600_000 });
+    const state = await seal(await key, 'slack-state', { challenge, websiteInstall, expires: now() + 600_000 });
     const redirect = new URL('https://slack.com/oauth/v2/authorize');
     redirect.search = new URLSearchParams({
       client_id: env.SLACK_CLIENT_ID, redirect_uri: callbackURL, scope: scopes.join(','), state,
@@ -129,6 +141,7 @@ export function createSlackInstaller(env, { fetcher = fetch, now = Date.now } = 
           !botToken.test(result.access_token) || !scopes.every(scope => granted.has(scope))) {
         return page('Slack install failed', '<p>Check workspace install approval and restart rBug setup.</p>', 502, headers);
       }
+      if (verified.websiteInstall) return page('rBug added to Slack', setupInstructions, 200, headers);
       const handoff = await seal(await key, 'slack-handoff', {
         challenge: verified.challenge, expires: now() + 300_000, token: result.access_token,
       });
@@ -158,9 +171,12 @@ export function createSlackInstaller(env, { fetcher = fetch, now = Date.now } = 
       const url = new URL(request.url);
       if (url.origin !== origin) return reply('Not found.', 404);
       if (url.pathname === '/' && request.method === 'GET') {
-        return page('rBug Slack installer', '<p>Run <code>npx rbug setup --slack-oauth</code> from your app project to connect your Slack workspace.</p>');
+        return page('rBug', `<p>Turn bug reports with screenshots into Linear issues and Slack threads.</p>
+<p class="actions"><a class="action primary" href="/slack/add">Add to Slack</a>
+<a class="action" href="${download}">Download npm package</a></p>${setupInstructions}`);
       }
       if (!key) return reply('Slack installation is unavailable.', 503);
+      if (url.pathname === '/slack/add' && request.method === 'GET') return start(url, true);
       if (url.pathname === '/slack/install' && request.method === 'GET') return start(url);
       if (url.pathname === '/slack/callback' && request.method === 'GET') return callback(request, url);
       if (url.pathname === '/slack/claim' && request.method === 'POST') return claim(request);

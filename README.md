@@ -42,7 +42,8 @@ oauth_config:
 
 The manifest above creates a workspace-owned copy of rBug. Each workspace can install its copy and use its own bot token.
 
-The official Slack installer uses OAuth. Once public distribution is active, run
+Use [Add to Slack](https://rbug.rbrain.ai/slack/add) to add the official rBug bot
+to your workspace. To connect your host app in one flow, install the package and run
 `npx rbug setup --slack-oauth` or `npx rbug setup --next --slack-oauth`. Open the
 printed URL, authorize your Slack workspace, and paste the short-lived setup
 code back into the same terminal. Then pick a channel. Your server receives
