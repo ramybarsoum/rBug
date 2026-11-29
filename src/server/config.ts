@@ -54,35 +54,50 @@ function list(value: string | undefined): string[] | undefined {
 }
 
 /**
- * Builds the destination config from BUG_APP_* environment variables, as
+ * Builds the destination config from RBUG_* environment variables, as
  * written by `npx rbug setup`. Pass your own getReporter alongside it.
  */
 export function configFromEnv(
   env: Env = process.env,
 ): Omit<BugAppConfig, 'getReporter'> {
+  const legacy = (key: string) => env[`BUG_APP_${key}`];
+  const renamed = (key: string) => env[`RBUG_${key}`];
+  const linear = renamed('LINEAR_API_KEY') !== undefined || renamed('LINEAR_TEAM_ID') !== undefined
+    ? renamed : legacy;
+  const slack = renamed('SLACK_BOT_TOKEN') !== undefined || renamed('SLACK_CHANNEL_ID') !== undefined
+    ? renamed : legacy;
+  const setting = (key: string) => renamed(key) ?? legacy(key);
   const config: Omit<BugAppConfig, 'getReporter'> = {};
-  if (env.BUG_APP_LINEAR_API_KEY && env.BUG_APP_LINEAR_TEAM_ID) {
+
+  const apiKey = linear('LINEAR_API_KEY');
+  const teamId = linear('LINEAR_TEAM_ID');
+  if (apiKey && teamId) {
     config.linear = {
-      apiKey: env.BUG_APP_LINEAR_API_KEY,
-      teamId: env.BUG_APP_LINEAR_TEAM_ID,
-      projectId: env.BUG_APP_LINEAR_PROJECT_ID || undefined,
-      stateId: env.BUG_APP_LINEAR_TRIAGE_STATE_ID || undefined,
-      labelId: env.BUG_APP_LINEAR_BUG_LABEL_ID || undefined,
-      webhookSecret: env.BUG_APP_LINEAR_WEBHOOK_SECRET || undefined,
+      apiKey,
+      teamId,
+      projectId: linear('LINEAR_PROJECT_ID') || undefined,
+      stateId: linear('LINEAR_TRIAGE_STATE_ID') || undefined,
+      labelId: linear('LINEAR_BUG_LABEL_ID') || undefined,
+      webhookSecret: linear('LINEAR_WEBHOOK_SECRET') || undefined,
     };
   }
-  if (env.BUG_APP_SLACK_BOT_TOKEN && env.BUG_APP_SLACK_CHANNEL_ID) {
+
+  const botToken = slack('SLACK_BOT_TOKEN');
+  const channelId = slack('SLACK_CHANNEL_ID');
+  if (botToken && channelId) {
     config.slack = {
-      botToken: env.BUG_APP_SLACK_BOT_TOKEN,
-      channelId: env.BUG_APP_SLACK_CHANNEL_ID,
-      workspaceUrl: env.BUG_APP_SLACK_WORKSPACE_URL || undefined,
+      botToken,
+      channelId,
+      workspaceUrl: slack('SLACK_WORKSPACE_URL') || undefined,
     };
   }
-  if (env.BUG_APP_OPENAI_API_KEY) {
-    config.openai = { apiKey: env.BUG_APP_OPENAI_API_KEY, model: env.BUG_APP_OPENAI_MODEL || undefined };
+
+  const openaiKey = setting('OPENAI_API_KEY');
+  if (openaiKey) {
+    config.openai = { apiKey: openaiKey, model: setting('OPENAI_MODEL') || undefined };
   }
-  config.areas = list(env.BUG_APP_AREAS);
-  config.appName = env.BUG_APP_NAME || undefined;
-  config.allowedOrigins = list(env.BUG_APP_ALLOWED_ORIGINS);
+  config.areas = list(setting('AREAS'));
+  config.appName = setting('NAME') || undefined;
+  config.allowedOrigins = list(setting('ALLOWED_ORIGINS'));
   return config;
 }

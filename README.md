@@ -35,6 +35,12 @@ oauth_config:
       - groups:read
 ```
 
+## Installing in another Slack workspace
+
+The manifest above creates a workspace-owned copy of rBug. Each workspace can install its copy and use its own bot token.
+
+To distribute a single official rBug app through an **Add to Slack** link, first run a server-side OAuth flow with an HTTPS callback. The installer must verify OAuth state, exchange the code on the server, store each workspace's bot token against the correct host installation and let the installer choose a channel. Slack supports unlisted distribution for direct install links. A searchable Marketplace listing has a separate review. [Slack distribution guide](https://docs.slack.dev/app-management/distribution/) · [Slack OAuth guide](https://docs.slack.dev/authentication/installing-with-oauth/)
+
 ## Run onboarding
 
 | Host app | Command | What it creates |
@@ -100,7 +106,57 @@ If your API uses bearer tokens instead of cookies:
 <ReportBugButton headers={async () => ({ Authorization: `Bearer ${await getToken()}` })} />
 ```
 
-Theme it with CSS custom properties: `--bug-app-bg`, `--bug-app-fg`, `--bug-app-accent`, `--bug-app-border`, `--bug-app-radius`.
+### Match your app’s design
+
+Use the built-in dialog with your own button and theme tokens. Pass the trigger props to a real button so it opens the dialog and restores focus when it closes.
+
+```tsx
+<ReportBugButton
+  dialogClassName="app-bug-dialog"
+  renderTrigger={(trigger) => (
+    <AppButton type="button" {...trigger}>Report bug</AppButton>
+  )}
+/>
+```
+
+```css
+.app-bug-dialog {
+  --rbug-bg: var(--app-surface);
+  --rbug-fg: var(--app-text);
+  --rbug-accent: var(--app-action);
+  --rbug-border: var(--app-border);
+  --rbug-radius: var(--app-radius);
+  --rbug-width: 34rem;
+}
+.app-bug-dialog [data-rbug-slot="submit"]:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+```
+
+You can also set `--rbug-backdrop`, `--rbug-padding` and `--rbug-color-scheme` on the dialog or a parent. Set `autoCapture={false}` if users should choose their own attachments before any capture. App-level CSS variables and the existing `--bug-app-*` variables still work.
+
+### Build a custom report UI
+
+For Vue, Svelte, plain JavaScript, or a fully custom React form, use the frontend client. The caller owns the UI, validation feedback, and any screenshot selection. The client uses your app's same-origin session by default and also supports a `headers` callback for bearer tokens.
+
+```ts
+import { createRBugClient } from 'rbug/client';
+
+const rbug = createRBugClient();
+const config = await rbug.getConfig(); // Offer config.tiers and config.areas in your form.
+const result = await rbug.submit({
+  tier: config.tiers.includes('P2') ? 'P2' : config.tiers[0] ?? 'P2',
+  area: config.areas[0],
+  what_happened: 'The export button returned an error.',
+});
+
+if (result.partial_error) {
+  // Show the destinations that succeeded and what didn't.
+}
+```
+
+Call `draft(screenshot)` with a PNG attachment if `config.draft` is enabled. Show API errors and let the user correct the form before retrying. Native apps can call the same HTTP API below.
 
 ## Add reporting to a desktop or mobile app
 
@@ -129,30 +185,30 @@ Optionally include `screenshots`, an array of objects with `filename`, `mime` an
 
 ## Status sync
 
-To get Linear status changes back into the Slack thread, Linear needs to reach your app. `setup` can create the webhook for you if your key has admin rights. Otherwise create one by hand in Linear (Settings → Administration → API → Webhooks) pointing at `https://your-app/api/bug-report/linear-webhook`, with resource type Issues, and put its signing secret in `BUG_APP_LINEAR_WEBHOOK_SECRET`.
+To get Linear status changes back into the Slack thread, Linear needs to reach your app. `setup` can create the webhook for you if your key has admin rights. Otherwise create one by hand in Linear (Settings → Administration → API → Webhooks) pointing at `https://your-app/api/bug-report/linear-webhook`, with resource type Issues, and put its signing secret in `RBUG_LINEAR_WEBHOOK_SECRET`.
 
 The thread location is stored in the Linear issue description under a "Slack thread sync" heading. Don't delete that block, or replies stop.
 
 ## Configuration
 
-`configFromEnv()` reads these. You can also pass the same values to `createBugApp` directly.
+`configFromEnv()` reads these. You can also pass the same values to `createBugApp` directly. Existing `BUG_APP_*` configuration still works. To migrate, rename all keys for each provider together, including optional routing settings and the Linear webhook secret. When either of a provider’s new required keys is present, rBug reads that provider's settings from the new prefix.
 
 | Variable | Required | What it is |
 |---|---|---|
-| `BUG_APP_LINEAR_API_KEY` | for Linear | Personal API key |
-| `BUG_APP_LINEAR_TEAM_ID` | for Linear | Team that receives reports |
-| `BUG_APP_LINEAR_PROJECT_ID` | no | Project for new issues |
-| `BUG_APP_LINEAR_TRIAGE_STATE_ID` | no | State for new issues |
-| `BUG_APP_LINEAR_BUG_LABEL_ID` | no | Label added to every report |
-| `BUG_APP_LINEAR_WEBHOOK_SECRET` | for status sync | Webhook signing secret |
-| `BUG_APP_SLACK_BOT_TOKEN` | for Slack | Bot token, starts with `xoxb-` |
-| `BUG_APP_SLACK_CHANNEL_ID` | for Slack | Channel that receives reports |
-| `BUG_APP_SLACK_WORKSPACE_URL` | no | Adds a thread link to the Linear issue |
-| `BUG_APP_OPENAI_API_KEY` | no | Turns on screenshot drafts |
-| `BUG_APP_OPENAI_MODEL` | no | Defaults to `gpt-4.1-mini` |
-| `BUG_APP_NAME` | no | Your app's name, used in the draft prompt |
-| `BUG_APP_AREAS` | no | Comma-separated product areas to pick from |
-| `BUG_APP_ALLOWED_ORIGINS` | no | Comma-separated origins allowed to post |
+| `RBUG_LINEAR_API_KEY` | for Linear | Personal API key |
+| `RBUG_LINEAR_TEAM_ID` | for Linear | Team that receives reports |
+| `RBUG_LINEAR_PROJECT_ID` | no | Project for new issues |
+| `RBUG_LINEAR_TRIAGE_STATE_ID` | no | State for new issues |
+| `RBUG_LINEAR_BUG_LABEL_ID` | no | Label added to every report |
+| `RBUG_LINEAR_WEBHOOK_SECRET` | for status sync | Webhook signing secret |
+| `RBUG_SLACK_BOT_TOKEN` | for Slack | Bot token, starts with `xoxb-` |
+| `RBUG_SLACK_CHANNEL_ID` | for Slack | Channel that receives reports |
+| `RBUG_SLACK_WORKSPACE_URL` | no | Adds a thread link to the Linear issue |
+| `RBUG_OPENAI_API_KEY` | no | Turns on screenshot drafts |
+| `RBUG_OPENAI_MODEL` | no | Defaults to `gpt-4.1-mini` |
+| `RBUG_NAME` | no | Your app's name, used in the draft prompt |
+| `RBUG_AREAS` | no | Comma-separated product areas to pick from |
+| `RBUG_ALLOWED_ORIGINS` | no | Comma-separated origins allowed to post |
 
 Either destination works alone. With only Slack configured, reports post to Slack without an issue. With only Linear, they file an issue without a thread.
 

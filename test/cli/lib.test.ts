@@ -41,7 +41,7 @@ describe('Linear', () => {
     const input = { teamId: 'team-example', url: 'https://app.example.com/api/bug-report/linear-webhook' };
     expect(await createLinearWebhook(fetchFn, 'lin-example', input)).toEqual(webhook);
     expect(JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)).variables.input)
-      .toEqual({ ...input, resourceTypes: ['Issue'], label: 'bug-app' });
+      .toEqual({ ...input, resourceTypes: ['Issue'], label: 'rBug' });
   });
 });
 
@@ -106,9 +106,9 @@ describe('setup values', () => {
     const existing = '# example\r\nOTHER = "line one\r\nBUG_APP_NAME=keep here"\r\nBUG_APP_NAME=old\r\nKEEP=value # keep\r\n\r\n';
     expect(upsertEnv(existing, {
       BUG_APP_NAME: 'Example App', BUG_APP_AREAS: 'App', KEEP: 'ignore',
-    })).toBe('# example\r\nOTHER = "line one\r\nBUG_APP_NAME=keep here"\r\nBUG_APP_NAME="Example App"\r\nKEEP=value # keep\r\n\r\n# bug-app\r\nBUG_APP_AREAS=App\r\n');
+    })).toBe('# example\r\nOTHER = "line one\r\nBUG_APP_NAME=keep here"\r\nBUG_APP_NAME="Example App"\r\nKEEP=value # keep\r\n\r\n# rBug\r\nBUG_APP_AREAS=App\r\n');
     expect(upsertEnv('KEEP=value', { BUG_APP_NAME: '' })).toBe('KEEP=value');
     expect(upsertEnv('KEEP=value', { BUG_APP_NAME: 'Example' }))
-      .toBe('KEEP=value\n# bug-app\nBUG_APP_NAME=Example\n');
+      .toBe('KEEP=value\n# rBug\nBUG_APP_NAME=Example\n');
   });
 });

@@ -20,7 +20,7 @@ export async function captureScreenshot(): Promise<File> {
     skipFonts: true,
     style: { width, height, transform: `translate(${-scrollX}px, ${-scrollY}px)` },
     filter: (node) =>
-      !(node instanceof Element && node.matches('[data-bug-app-overlay], input[type="password"]')),
+      !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
   });
   return pngFile(blob, 'bug-screenshot.png');
 }

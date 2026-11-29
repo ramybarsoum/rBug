@@ -57,7 +57,7 @@ export async function createLinearWebhook(
     webhookCreate?: { success: boolean; webhook?: { id: string; secret: string } };
   }>(fetchFn, apiKey, `mutation CreateWebhook($input: WebhookCreateInput!) {
     webhookCreate(input: $input) { success webhook { id secret } }
-  }`, { input: { ...input, resourceTypes: ['Issue'], label: 'bug-app' } });
+  }`, { input: { ...input, resourceTypes: ['Issue'], label: 'rBug' } });
   if (!webhookCreate?.success || !webhookCreate.webhook?.secret) {
     throw new Error('Linear webhook creation failed.');
   }
@@ -139,7 +139,7 @@ export function renderEnv(values: Env): string {
 export function upsertEnv(existingText: string, values: Env): string {
   const pending: Env = {};
   for (const [key, value] of Object.entries(values)) {
-    if (/^BUG_APP_[A-Z0-9_]+$/.test(key) && value) pending[key] = value;
+    if (/^(?:RBUG|BUG_APP)_[A-Z0-9_]+$/.test(key) && value) pending[key] = value;
   }
   // Match complete assignments so a line inside a quoted value is never edited.
   const assignment = /^(?:[ \t]*)(?:export[ \t]+)?([\w.-]+)[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|`[^`]*`|[^\r\n]*)[^\r\n]*/gm;
@@ -152,5 +152,5 @@ export function upsertEnv(existingText: string, values: Env): string {
   if (!newEntries) return text;
   const eol = existingText.includes('\r\n') ? '\r\n' : '\n';
   if (text && !text.endsWith('\n')) text += eol;
-  return text + '# bug-app' + eol + newEntries.replace(/\n/g, eol);
+  return text + '# rBug' + eol + newEntries.replace(/\n/g, eol);
 }

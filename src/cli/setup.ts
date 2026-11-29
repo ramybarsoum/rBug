@@ -61,8 +61,8 @@ async function setup(ask: Ask, nextRoute: string | undefined): Promise<void> {
   const teams = await listLinearTeams(fetch, linear.secret);
   const team = await choose(ask, 'Team for bug reports', teams);
   if (!team) throw new SetupError('A Linear team is required.');
-  values.BUG_APP_LINEAR_API_KEY = linear.secret;
-  values.BUG_APP_LINEAR_TEAM_ID = team.id;
+  values.RBUG_LINEAR_API_KEY = linear.secret;
+  values.RBUG_LINEAR_TEAM_ID = team.id;
 
   console.log('2. Connect a Slack channel');
   console.log('Create a Slack app with a bot token and chat:write, files:write, users:read.email.');
@@ -81,16 +81,16 @@ async function setup(ask: Ask, nextRoute: string | undefined): Promise<void> {
     if (/^[CG][A-Z0-9]+$/.test(answer)) channelId = answer;
     else console.log('Enter a channel ID starting with C or G.');
   }
-  values.BUG_APP_SLACK_BOT_TOKEN = slack.secret;
-  values.BUG_APP_SLACK_CHANNEL_ID = channelId;
-  values.BUG_APP_SLACK_WORKSPACE_URL = slack.info.url;
+  values.RBUG_SLACK_BOT_TOKEN = slack.secret;
+  values.RBUG_SLACK_CHANNEL_ID = channelId;
+  values.RBUG_SLACK_WORKSPACE_URL = slack.info.url;
 
   console.log('3. Save your server settings');
   const advanced = (await ask('Configure optional routing, status sync, and drafts? [y/N]')).toLowerCase() === 'y';
   if (advanced) await configureExtras(ask, linear.secret, team.id, values);
 
-  values.BUG_APP_NAME = await ask('App name [Enter to skip]');
-  values.BUG_APP_AREAS = await ask('Product areas, comma-separated [Enter to skip]');
+  values.RBUG_NAME = await ask('App name [Enter to skip]');
+  values.RBUG_AREAS = await ask('Product areas, comma-separated [Enter to skip]');
   const defaultPath = nextRoute ? '.env.local' : '.env';
   const path = (await ask(`Env file [${defaultPath}]`)) || defaultPath;
 
@@ -114,11 +114,11 @@ async function setup(ask: Ask, nextRoute: string | undefined): Promise<void> {
 
 async function configureExtras(ask: Ask, linearKey: string, teamId: string, values: Env): Promise<void> {
   const options = await getLinearTeamOptions(fetch, linearKey, teamId);
-  values.BUG_APP_LINEAR_PROJECT_ID = (await choose(ask, 'Project', options.projects))?.id;
+  values.RBUG_LINEAR_PROJECT_ID = (await choose(ask, 'Project', options.projects))?.id;
   const label = pickDefault(options.labels, (item) => item.name.toLowerCase() === 'bug');
-  values.BUG_APP_LINEAR_BUG_LABEL_ID = (await choose(ask, 'Label for reports', options.labels, label))?.id;
+  values.RBUG_LINEAR_BUG_LABEL_ID = (await choose(ask, 'Label for reports', options.labels, label))?.id;
   const state = pickDefault(options.states, (item) => item.type === 'triage');
-  values.BUG_APP_LINEAR_TRIAGE_STATE_ID = (await choose(ask, 'State for new reports', options.states, state))?.id;
+  values.RBUG_LINEAR_TRIAGE_STATE_ID = (await choose(ask, 'State for new reports', options.states, state))?.id;
 
   for (;;) {
     const answer = await ask('Public endpoint URL (https://app.example.com/api/bug-report) [Enter to skip]');
@@ -135,11 +135,11 @@ async function configureExtras(ask: Ask, linearKey: string, teamId: string, valu
     }
     const url = endpoint.href.replace(/\/+$/, '') + '/linear-webhook';
     try {
-      values.BUG_APP_LINEAR_WEBHOOK_SECRET = (await createLinearWebhook(fetch, linearKey, { url, teamId })).secret;
+      values.RBUG_LINEAR_WEBHOOK_SECRET = (await createLinearWebhook(fetch, linearKey, { url, teamId })).secret;
     } catch {
       console.log('Create the webhook in Linear Settings, API, Webhooks. You may need an admin.');
       console.log(`Use ${url} and select Issues as the resource type.`);
-      values.BUG_APP_LINEAR_WEBHOOK_SECRET = await ask('Signing secret [Enter to skip]');
+      values.RBUG_LINEAR_WEBHOOK_SECRET = await ask('Signing secret [Enter to skip]');
     }
     break;
   }
@@ -153,7 +153,7 @@ async function configureExtras(ask: Ask, linearKey: string, teamId: string, valu
     });
     if (!response.ok) throw new Error(`OpenAI API returned HTTP ${response.status}.`);
   });
-  values.BUG_APP_OPENAI_API_KEY = openai?.secret;
+  values.RBUG_OPENAI_API_KEY = openai?.secret;
 }
 
 async function main(args: string[]): Promise<void> {

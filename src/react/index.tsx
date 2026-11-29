@@ -1,14 +1,23 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ChangeEvent, CSSProperties, FormEvent } from 'react';
-import type { BugReportBody, BugReportResult, BugAppClientConfig } from '../server/index.js';
+import type { ChangeEvent, CSSProperties, FormEvent, MouseEventHandler, ReactNode } from 'react';
+import { createRBugClient, RBugRequestError, type BugReportBody, type BugReportResult, type BugAppClientConfig } from '../client/index.js';
 import { captureScreenshot, fileToBase64, normalizeImage } from './screenshot.js';
+
+export interface ReportBugTriggerProps {
+  onClick: MouseEventHandler<HTMLElement>;
+  'aria-haspopup': 'dialog';
+  'aria-expanded': boolean;
+}
 
 export interface ReportBugButtonProps {
   endpoint?: string;
   label?: string;
   className?: string;
+  dialogClassName?: string;
+  renderTrigger?: (props: ReportBugTriggerProps) => ReactNode;
+  autoCapture?: boolean;
   headers?: () => Record<string, string> | Promise<Record<string, string>>;
   credentials?: RequestCredentials;
   onSubmitted?: (result: BugReportResult) => void;
@@ -18,43 +27,45 @@ const fallback: BugAppClientConfig = { tiers: ['P0', 'P1', 'P2', 'P3'], areas: [
 const maxScreenshots = 5;
 const maxLength = 10_000;
 
+const color = 'var(--rbug-fg, var(--bug-app-fg, light-dark(#202124, #f3f4f6)))';
+const surface = 'var(--rbug-bg, var(--bug-app-bg, light-dark(#fff, #17191d)))';
+const border = '1px solid var(--rbug-border, var(--bug-app-border, light-dark(#c9cdd2, #565b65)))';
+const radius = 'var(--rbug-radius, var(--bug-app-radius, 8px))';
 const panel: CSSProperties = {
-  color: 'var(--bug-app-fg, #202124)',
-  background: 'var(--bug-app-bg, #fff)',
-  border: '1px solid var(--bug-app-border, #c9cdd2)',
-  borderRadius: 'var(--bug-app-radius, 8px)',
-  padding: '1rem',
-  width: 'min(30rem, calc(100% - 2rem))',
+  color, background: surface, border, borderRadius: radius,
+  colorScheme: 'var(--rbug-color-scheme, light dark)', fontFamily: 'inherit',
+  padding: 'var(--rbug-padding, 1rem)',
+  width: 'min(var(--rbug-width, 30rem), calc(100% - 2rem))',
   maxHeight: 'calc(100% - 2rem)',
   boxSizing: 'border-box',
   zIndex: 1,
 };
 const backdrop: CSSProperties = {
-  position: 'fixed', inset: 0, background: 'var(--bug-app-backdrop, #0007)',
+  position: 'fixed', inset: 0, background: 'var(--rbug-backdrop, var(--bug-app-backdrop, #0007))',
 };
 const field: CSSProperties = { display: 'grid', gap: '0.25rem', minWidth: 0 };
 const control: CSSProperties = {
   color: 'inherit', background: 'inherit', font: 'inherit', padding: '0.4rem',
-  border: '1px solid var(--bug-app-border, #c9cdd2)',
-  borderRadius: 'var(--bug-app-radius, 8px)',
+  border, borderRadius: radius,
 };
 const actions: CSSProperties = { display: 'flex', gap: '0.5rem', flexWrap: 'wrap' };
-
-type RequestReport = (path?: string, body?: object, signal?: AbortSignal) => Promise<Response>;
+const button: CSSProperties = {
+  ...control, cursor: 'pointer', paddingInline: '0.75rem',
+};
 
 interface ReportSession {
   screenshot?: File;
   config: Promise<BugAppClientConfig>;
   draft: Promise<string | null>;
-  request: RequestReport;
+  client: ReturnType<typeof createRBugClient>;
   controller: AbortController;
 }
 
 export function ReportBugButton({
   endpoint = '/api/bug-report', label = 'Report bug', className, headers,
-  credentials = 'same-origin', onSubmitted,
+  credentials = 'same-origin', onSubmitted, renderTrigger, dialogClassName, autoCapture = true,
 }: ReportBugButtonProps) {
-  const trigger = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLElement | null>(null);
   const opening = useRef(false);
   const active = useRef<AbortController | null>(null);
   const [session, setSession] = useState<ReportSession | null>(null);
@@ -64,41 +75,28 @@ export function ReportBugButton({
     active.current = null;
   }, []);
 
-  async function open() {
+  async function open(triggerElement: HTMLElement) {
     if (opening.current || active.current) return;
     opening.current = true;
+    trigger.current = triggerElement;
     const controller = new AbortController();
     active.current = controller;
-    const screenshot = await captureScreenshot().catch(() => undefined);
+    const screenshot = autoCapture ? await captureScreenshot().catch(() => undefined) : undefined;
     opening.current = false;
     if (controller.signal.aborted) return;
 
-    const request: RequestReport = async (path = '', body, signal) => {
-      const requestHeaders = new Headers(await headers?.());
-      if (body) requestHeaders.set('Content-Type', 'application/json');
-      return fetch(endpoint.replace(/\/+$/, '') + path, {
-        method: body ? 'POST' : 'GET',
-        headers: requestHeaders,
-        credentials,
-        body: body ? JSON.stringify(body) : undefined,
-        signal,
-      });
-    };
-    const config = request('/config', undefined, controller.signal)
-      .then(async (response): Promise<BugAppClientConfig> =>
-        response.ok ? await response.json() : fallback,
-      )
-      .catch(() => fallback);
+    const client = createRBugClient({ endpoint, headers, credentials });
+    const config = client.getConfig(controller.signal).catch(() => fallback);
     const draft = config.then(async (settings): Promise<string | null> => {
       if (!settings.draft || !screenshot || controller.signal.aborted) return null;
-      const response = await request(
-        '/draft', { screenshot: await fileToBase64(screenshot) }, controller.signal,
-      );
-      if (!response.ok) return null;
-      const { description } = await response.json();
-      return typeof description === 'string' ? description.slice(0, maxLength) : null;
+      const description = await client.draft({
+        base64: await fileToBase64(screenshot),
+        filename: screenshot.name,
+        mime: screenshot.type,
+      }, controller.signal);
+      return description?.slice(0, maxLength) ?? null;
     }).catch(() => null);
-    setSession({ screenshot, config, draft, request, controller });
+    setSession({ screenshot, config, draft, client, controller });
   }
 
   function close() {
@@ -108,10 +106,18 @@ export function ReportBugButton({
     trigger.current?.focus();
   }
 
+  const triggerProps: ReportBugTriggerProps = {
+    onClick: (event) => { void open(event.currentTarget); },
+    'aria-haspopup': 'dialog',
+    'aria-expanded': !!session,
+  };
+
   return (
     <>
-      <button ref={trigger} type="button" className={className} onClick={open}>{label}</button>
-      {session && <ReportDialog session={session} close={close} onSubmitted={onSubmitted} />}
+      {renderTrigger
+        ? renderTrigger(triggerProps)
+        : <button type="button" className={className} {...triggerProps}>{label}</button>}
+      {session && <ReportDialog session={session} close={close} onSubmitted={onSubmitted} className={dialogClassName} />}
     </>
   );
 }
@@ -125,17 +131,18 @@ function Thumbnail({ file, remove }: { file: File; remove: () => void }) {
   }, [file]);
 
   return (
-    <div style={field}>
+    <div style={field} data-rbug-slot="attachment">
       {url && <img src={url} alt={file.name} style={{ width: 88, height: 64, objectFit: 'contain' }} />}
-      <button type="button" aria-label={`Remove ${file.name}`} onClick={remove}>Remove</button>
+      <button type="button" aria-label={`Remove ${file.name}`} onClick={remove} style={button}>Remove</button>
     </div>
   );
 }
 
-function ReportDialog({ session, close, onSubmitted }: {
+function ReportDialog({ session, close, onSubmitted, className }: {
   session: ReportSession;
   close: () => void;
   onSubmitted: ReportBugButtonProps['onSubmitted'];
+  className?: string;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -245,22 +252,16 @@ function ReportDialog({ session, close, onSubmitted }: {
         }))),
       };
       if (session.controller.signal.aborted) return;
-      const response = await session.request('', body);
-      const data: BugReportResult | null = await response.json().catch(() => null);
-      if (response.status !== 201 || !data) {
-        if (!session.controller.signal.aborted) {
-          setError(typeof data?.error === 'string' ? data.error : 'Could not send report. Try again.');
-        }
-        return;
-      }
+      const data = await session.client.submit(body);
       submitted = data;
       if (!session.controller.signal.aborted) {
         setResult(data);
         setShots([]);
       }
-    } catch {
+    } catch (cause) {
       if (!session.controller.signal.aborted) {
-        setError('Could not send report. Try again.');
+        setError(cause instanceof RBugRequestError
+          ? cause.message : 'Could not send report. Try again.');
       }
     } finally {
       sendingReport.current = false;
@@ -272,16 +273,18 @@ function ReportDialog({ session, close, onSubmitted }: {
   return (
     <dialog
       ref={dialog}
+      className={className}
+      data-rbug-slot="dialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      data-bug-app-overlay=""
+      data-rbug-overlay=""
       style={{ ...panel, padding: 0, border: 0, background: 'transparent', overflow: 'visible' }}
       onCancel={(event) => { event.preventDefault(); closeDialog(); }}
     >
-      <div data-bug-app-overlay="" aria-hidden="true" style={backdrop} />
-      <div style={{ ...panel, width: '100%', maxHeight: 'calc(100dvh - 2rem)', overflow: 'auto', position: 'relative' }}>
-        <h2 id={titleId} ref={title} tabIndex={-1} style={{ margin: '0 0 0.75rem' }}>
+      <div data-rbug-overlay="" data-rbug-slot="backdrop" aria-hidden="true" style={backdrop} />
+      <div data-rbug-slot="panel" style={{ ...panel, width: '100%', maxHeight: 'calc(100dvh - 2rem)', overflow: 'auto', position: 'relative' }}>
+        <h2 data-rbug-slot="title" id={titleId} ref={title} tabIndex={-1} style={{ margin: '0 0 0.75rem' }}>
           {result ? 'Report sent' : 'Report bug'}
         </h2>
         {result ? (
@@ -294,31 +297,31 @@ function ReportDialog({ session, close, onSubmitted }: {
               </p>
             )}
             {result.partial_error && <p>{result.partial_error}</p>}
-            <button type="button" onClick={closeDialog}>Close</button>
+            <button type="button" data-rbug-slot="secondary" style={button} onClick={closeDialog}>Close</button>
           </>
         ) : (
-          <form onSubmit={submit} style={{ display: 'grid', gap: '0.75rem' }}>
-            <label style={field}>
+          <form data-rbug-slot="form" onSubmit={submit} style={{ display: 'grid', gap: '0.75rem' }}>
+            <label data-rbug-slot="field" style={field}>
               Severity
               <select style={control} value={tier} onChange={(event) => setTier(event.target.value as BugReportBody['tier'])}>
                 {config.tiers.map((option) => <option key={option}>{option}</option>)}
               </select>
             </label>
             {!!config.areas.length && (
-              <label style={field}>
+              <label data-rbug-slot="field" style={field}>
                 Area
                 <select style={control} value={area} onChange={(event) => setArea(event.target.value)}>
                   {config.areas.map((option) => <option key={option}>{option}</option>)}
                 </select>
               </label>
             )}
-            <label style={field}>
+            <label data-rbug-slot="field" style={field}>
               What happened
               <textarea style={control} required minLength={10} maxLength={maxLength} rows={4}
                 value={description} onChange={(event) => setDescription(event.target.value)} />
             </label>
             {drafting && <small role="status">Drafting from screenshot</small>}
-            <label style={field}>
+            <label data-rbug-slot="field" style={field}>
               What did you expect?
               <textarea style={control} maxLength={maxLength} rows={2}
                 value={expected} onChange={(event) => setExpected(event.target.value)} />
@@ -333,7 +336,7 @@ function ReportDialog({ session, close, onSubmitted }: {
                 ))}
               </div>
             )}
-            <label style={field}>
+            <label data-rbug-slot="field" style={field}>
               Add screenshot
               <input type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={adding}
                 onChange={addScreenshots} />
@@ -341,11 +344,11 @@ function ReportDialog({ session, close, onSubmitted }: {
             {attachmentMessage && <small role="status">{attachmentMessage}</small>}
             {error && <div role="alert">{error}</div>}
             <div style={actions}>
-              <button type="submit" disabled={description.trim().length < 10 || sending || adding}
-                style={{ borderColor: 'var(--bug-app-accent, #2459a6)' }}>
+              <button type="submit" data-rbug-slot="submit" disabled={description.trim().length < 10 || sending || adding}
+                style={{ ...button, borderColor: 'var(--rbug-accent, var(--bug-app-accent, #2459a6))' }}>
                 {sending ? 'Sending' : 'Send report'}
               </button>
-              <button type="button" onClick={closeDialog}>Cancel</button>
+              <button type="button" data-rbug-slot="secondary" style={button} onClick={closeDialog}>Cancel</button>
             </div>
           </form>
         )}
