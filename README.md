@@ -33,6 +33,7 @@ oauth_config:
       - chat:write
       - files:write
       - users:read.email
+      - users:read
       - channels:read
       - groups:read
 ```

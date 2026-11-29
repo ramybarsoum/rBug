@@ -1,7 +1,7 @@
 const origin = 'https://rbug.rbrain.ai';
 const callbackURL = origin + '/slack/callback';
 const cookieName = '__Host-rbug-slack-state';
-const scopes = ['chat:write', 'files:write', 'users:read.email', 'channels:read', 'groups:read'];
+const scopes = ['chat:write', 'files:write', 'users:read.email', 'users:read', 'channels:read', 'groups:read'];
 const hex64 = /^[a-f0-9]{64}$/;
 const encoded = /^[A-Za-z0-9_-]{1,4096}$/;
 const botToken = /^xoxb-[A-Za-z0-9-]+$/;
