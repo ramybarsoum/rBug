@@ -17,7 +17,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && node --test test/worker/slack-oauth.contract.mjs",
     "prepare": "npm run build"
   },
   "dependencies": { "html-to-image": "^1.11.11" },

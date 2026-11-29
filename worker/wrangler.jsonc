@@ -1,0 +1,7 @@
+{
+  "name": "rbug-slack",
+  "main": "slack-oauth.mjs",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": false,
+  "routes": [{ "pattern": "rbug.rbrain.ai", "custom_domain": true }]
+}

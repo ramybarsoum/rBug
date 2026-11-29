@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { initNext, nextRoutePath } from './init.js';
+import { startSlackOAuth } from './slack-oauth.js';
 import {
   createLinearWebhook, getLinearTeamOptions, getLinearViewer, listLinearTeams,
   listSlackChannels, pickDefault, slackAuthTest, upsertEnv,
@@ -48,10 +49,10 @@ async function connect<T>(
   }
 }
 
-async function setup(ask: Ask, nextRoute: string | undefined): Promise<void> {
+async function setup(ask: Ask, nextRoute: string | undefined, officialSlack: boolean): Promise<void> {
   const values: Env = {};
   console.log('Connect Linear and Slack, then save your settings to an env file.');
-  console.log('Setup sends data only to Linear, Slack and, if enabled, OpenAI.');
+  console.log('Setup sends data only to Linear, Slack and, if enabled, OpenAI or the rBug Slack installer.');
 
   console.log('1. Connect a Linear team');
   console.log('Create a key in Linear Settings, Security and access, Personal API keys.');
@@ -65,9 +66,10 @@ async function setup(ask: Ask, nextRoute: string | undefined): Promise<void> {
   values.RBUG_LINEAR_TEAM_ID = team.id;
 
   console.log('2. Connect a Slack channel');
-  console.log('Create a Slack app with a bot token and chat:write, files:write, users:read.email.');
-  console.log('Add channels:read and groups:read to list channels. Invite the bot to your channel.');
-  const slack = await connect(ask, 'Slack bot token (xoxb-...)', (token) => slackAuthTest(fetch, token), true);
+  const slack = officialSlack
+    ? await installOfficialSlack(ask)
+    : await connect(ask, 'Slack bot token (xoxb-...)', (token) => slackAuthTest(fetch, token), true);
+  console.log('Invite the rBug bot to your channel so it can post reports.');
   if (!slack) throw new SetupError('A Slack connection is required.');
   console.log(`Connected to ${slack.info.team}`);
   const channels = await listSlackChannels(fetch, slack.secret);
@@ -110,6 +112,21 @@ async function setup(ask: Ask, nextRoute: string | undefined): Promise<void> {
   else console.log('Mount the handler and connect getReporter to your user session.');
   console.log('Add the report button, restart your server, and send a test report.');
   console.log('https://github.com/ramybarsoum/rBug#send-your-first-report');
+}
+
+async function installOfficialSlack(ask: Ask) {
+  const install = startSlackOAuth();
+  console.log(`Open this link to authorize rBug in your workspace:\n${install.url.href}`);
+  for (;;) {
+    const handoff = await ask('rBug Slack setup code [Enter to cancel]');
+    if (!handoff) return undefined;
+    try {
+      const secret = await install.claim(handoff);
+      return { secret, info: await slackAuthTest(fetch, secret) };
+    } catch {
+      console.log('Could not verify this setup code. Copy the code for this session or restart setup.');
+    }
+  }
 }
 
 async function configureExtras(ask: Ask, linearKey: string, teamId: string, values: Env): Promise<void> {
@@ -167,15 +184,16 @@ async function main(args: string[]): Promise<void> {
     }
     return;
   }
-  const isNext = args.length === 2 && args[0] === 'setup' && args[1] === '--next';
-  if (!isNext && (args.length !== 1 || args[0] !== 'setup')) {
-    console.log('Usage: rbug setup [--next] | rbug init next | rbug --help');
+  const flags = args.slice(1);
+  if (args[0] !== 'setup' || flags.some((flag) => flag !== '--next' && flag !== '--slack-oauth') ||
+      flags.length !== new Set(flags).size) {
+    console.log('Usage: rbug setup [--next] [--slack-oauth] | rbug init next | rbug --help');
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 1;
     return;
   }
 
   let nextRoute: string | undefined;
-  if (isNext) {
+  if (flags.includes('--next')) {
     try {
       nextRoute = nextRoutePath();
     } catch (error) {
@@ -200,7 +218,7 @@ async function main(args: string[]): Promise<void> {
       if (line.done) throw new SetupError('Input ended');
       if (process.stdin.isTTY) process.stdout.write('\n');
       return line.value.trim();
-    }, nextRoute);
+    }, nextRoute, flags.includes('--slack-oauth'));
   } finally {
     rl.close();
     process.off('SIGINT', abort);

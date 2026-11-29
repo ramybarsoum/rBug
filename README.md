@@ -41,7 +41,20 @@ oauth_config:
 
 The manifest above creates a workspace-owned copy of rBug. Each workspace can install its copy and use its own bot token.
 
-To distribute a single official rBug app through an **Add to Slack** link, first run a server-side OAuth flow with an HTTPS callback. The installer must verify OAuth state, exchange the code on the server, store each workspace's bot token against the correct host installation and let the installer choose a channel. Slack supports unlisted distribution for direct install links. A searchable Marketplace listing has a separate review. [Slack distribution guide](https://docs.slack.dev/app-management/distribution/) · [Slack OAuth guide](https://docs.slack.dev/authentication/installing-with-oauth/)
+The official Slack installer uses OAuth. Once public distribution is active, run
+`npx rbug setup --slack-oauth` or `npx rbug setup --next --slack-oauth`. Open the
+printed URL, authorize your Slack workspace, and paste the short-lived setup
+code back into the same terminal. Then pick a channel. Your server receives
+the workspace bot token and stores it with the rest of its rBug settings.
+
+The installer in `worker/slack-oauth.mjs` is intended for
+`https://rbug.rbrain.ai`. Set `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and
+`RBUG_OAUTH_KEY` as Worker secrets. The last value must be 32 random bytes
+encoded as 64 hexadecimal characters. Register
+`https://rbug.rbrain.ai/slack/callback` under **OAuth & Permissions** in Slack.
+Verify an actual workspace install before activating public distribution in
+**Manage Distribution**. Marketplace listing has a separate review.
+[Slack distribution guide](https://docs.slack.dev/app-management/distribution/) · [Slack OAuth guide](https://docs.slack.dev/authentication/installing-with-oauth/)
 
 ## Run onboarding
 
