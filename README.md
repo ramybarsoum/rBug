@@ -15,14 +15,16 @@ No database. No separate service. It's one request handler and one React button 
 
 ## Install
 
-rBug is pending npm publication. These commands apply once the package is published.
+Run these commands from your host app's project directory.
 
 ```sh
-npm install rbug
+npm install https://github.com/ramybarsoum/rBug/releases/download/v0.2.0/rbug-0.2.0.tgz
 npx rbug setup
 ```
 
-`setup` asks for your Linear key and Slack bot token, checks each one live, and lets you pick the team, label, state and channel from your own workspace. It writes the result to your `.env` file. Nothing is sent anywhere except Linear, Slack and (if you add a key) OpenAI.
+`setup` checks your Linear key and Slack bot token and asks you to choose a Linear team and Slack channel. It saves both connections to your local server env file. Routing, status sync and AI drafts are optional. Keep the env file out of Git and load it in the server runtime. For a deployed app, set those same variables in your hosting provider's secret store.
+
+For a TypeScript Next.js App Router project, run `npx rbug init next` to generate the API route. Wire its `getReporter` to your existing session lookup, then add the button. The generated route rejects reports until you connect the session. Existing routes are preserved.
 
 ### Slack app scopes
 
@@ -69,7 +71,7 @@ export const GET = (request: Request) => bugApp.fetch(request);
 export const POST = (request: Request) => bugApp.fetch(request);
 ```
 
-**Anything else**: call `bugApp.fetch(request)` with a standard `Request` and send back the `Response`.
+**Other servers** can mount `bugApp.fetch(request)` using the standard `Request` and `Response` interfaces.
 
 ## Add the button
 
@@ -86,6 +88,25 @@ If your API uses bearer tokens instead of cookies:
 ```
 
 Theme it with CSS custom properties: `--bug-app-bg`, `--bug-app-fg`, `--bug-app-accent`, `--bug-app-border`, `--bug-app-radius`.
+
+## Add reporting to a desktop or mobile app
+
+Run the server handler in a backend you control. In your native app, add a **Report bug** action that sends an authenticated HTTPS request to that backend using the app's existing user credentials. For example:
+
+```http
+POST /api/bug-report
+Authorization: Bearer <host app user token>
+Content-Type: application/json
+```
+
+```json
+{
+  "tier": "P2",
+  "what_happened": "The export button returned an error."
+}
+```
+
+Optionally include `screenshots`, an array of objects with `filename`, `mime` and `base64`. A `201` means at least one destination accepted the report. Read `linear_issue_url`, `slack_posted` and `partial_error` to show the outcome. Keep the Slack and Linear credentials on the backend.
 
 ## Status sync
 

@@ -1,8 +1,9 @@
 {
   "name": "rbug",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A report-a-bug button for your web app. Screenshot in, Linear issue and Slack thread out.",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/ramybarsoum/rBug.git" },
   "author": "Ramy Barsoum",
   "type": "module",
   "bin": { "rbug": "dist/cli/setup.js" },
