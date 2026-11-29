@@ -12,7 +12,7 @@ export interface Reporter {
 export interface BugAppConfig {
   /**
    * Resolve the signed-in user from the request, or return null to reject it.
-   * bug-app has no auth of its own. This is the only gate on who can file reports.
+   * rbug has no auth of its own. This is the only gate on who can file reports.
    */
   getReporter: (request: Request) => Reporter | null | Promise<Reporter | null>;
   linear?: {
@@ -55,7 +55,7 @@ function list(value: string | undefined): string[] | undefined {
 
 /**
  * Builds the destination config from BUG_APP_* environment variables, as
- * written by `npx bug-app setup`. Pass your own getReporter alongside it.
+ * written by `npx rbug setup`. Pass your own getReporter alongside it.
  */
 export function configFromEnv(
   env: Env = process.env,

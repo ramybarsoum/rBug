@@ -1,8 +1,8 @@
-# bug-app
+# rBug
 
 A report-a-bug button for your web app. Screenshot in, Linear issue and Slack thread out.
 
-Someone on your team hits a bug. They click **Report bug**. bug-app captures the page, drafts a description from the screenshot, files a Linear issue, and posts it to a Slack channel with the assigned engineer mentioned. When the issue moves in Linear, the Slack thread gets a reply. When it's fixed, the person who reported it gets pinged.
+Someone on your team hits a bug. They click **Report bug**. rBug captures the page, drafts a description from the screenshot, files a Linear issue, and posts it to a Slack channel with the assigned engineer mentioned. When the issue moves in Linear, the Slack thread gets a reply. When it's fixed, the person who reported it gets pinged.
 
 No database. No separate service. It's one request handler and one React button that live inside the app you already run.
 
@@ -15,9 +15,11 @@ No database. No separate service. It's one request handler and one React button 
 
 ## Install
 
+rBug is pending npm publication. These commands apply once the package is published.
+
 ```sh
-npm install bug-app
-npx bug-app setup
+npm install rbug
+npx rbug setup
 ```
 
 `setup` asks for your Linear key and Slack bot token, checks each one live, and lets you pick the team, label, state and channel from your own workspace. It writes the result to your `.env` file. Nothing is sent anywhere except Linear, Slack and (if you add a key) OpenAI.
@@ -37,10 +39,10 @@ Invite the bot to the channel you choose.
 
 ## Add the server handler
 
-bug-app has no auth of its own. You tell it who the signed-in user is with `getReporter`. Return `null` and the request is rejected.
+rBug has no auth of its own. You tell it who the signed-in user is with `getReporter`. Return `null` and the request is rejected.
 
 ```ts
-import { createBugApp, configFromEnv } from 'bug-app/server';
+import { createBugApp, configFromEnv } from 'rbug/server';
 
 const bugApp = createBugApp({
   ...configFromEnv(),
@@ -72,7 +74,7 @@ export const POST = (request: Request) => bugApp.fetch(request);
 ## Add the button
 
 ```tsx
-import { ReportBugButton } from 'bug-app/react';
+import { ReportBugButton } from 'rbug/react';
 
 <ReportBugButton />
 ```

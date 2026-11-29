@@ -158,7 +158,7 @@ async function setup(ask: Ask): Promise<void> {
 
 async function main(args: string[]): Promise<void> {
   if (args.length !== 1 || args[0] !== 'setup') {
-    console.log('Usage: bug-app setup | bug-app --help');
+    console.log('Usage: rbug setup | rbug --help');
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 1;
     return;
   }

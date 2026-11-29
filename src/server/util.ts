@@ -65,6 +65,6 @@ export interface Logger {
 }
 
 export const consoleLogger: Logger = {
-  warn: (event, details) => console.warn(`[bug-app] ${event}`, details ?? ''),
-  error: (event, details) => console.error(`[bug-app] ${event}`, details ?? ''),
+  warn: (event, details) => console.warn(`[rbug] ${event}`, details ?? ''),
+  error: (event, details) => console.error(`[rbug] ${event}`, details ?? ''),
 };
