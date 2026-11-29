@@ -51,6 +51,7 @@ test('OAuth callback requires the original browser state and hands off the token
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.match(response.headers.get('set-cookie'), /Max-Age=0/);
   assert.equal(requests.length, 1);
+  assert.equal(requests[0].options.redirect, 'manual');
   assert.equal(requests[0].url, 'https://slack.com/api/oauth.v2.access');
   assert.equal(requests[0].options.body.get('client_secret'), config.SLACK_CLIENT_SECRET);
   const body = await response.text();

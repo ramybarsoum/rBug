@@ -121,7 +121,7 @@ export function createSlackInstaller(env, { fetcher = fetch, now = Date.now } = 
       const response = await fetcher('https://slack.com/api/oauth.v2.access', {
         method: 'POST', body: new URLSearchParams({
           client_id: env.SLACK_CLIENT_ID, client_secret: env.SLACK_CLIENT_SECRET, code, redirect_uri: callbackURL,
-        }), redirect: 'error', signal: AbortSignal.timeout(15_000),
+        }), redirect: 'manual', signal: AbortSignal.timeout(15_000),
       });
       const result = response.ok ? await response.json() : null;
       const granted = new Set(typeof result?.scope === 'string' ? result.scope.split(',') : []);
