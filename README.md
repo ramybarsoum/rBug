@@ -151,7 +151,7 @@ Use the built-in dialog with your own button and theme tokens. Pass the trigger 
 }
 ```
 
-You can also set `--rbug-backdrop`, `--rbug-padding` and `--rbug-color-scheme` on the dialog or a parent. Set `autoCapture={false}` if users should choose their own attachments before any capture. App-level CSS variables and the existing `--bug-app-*` variables still work.
+You can also set `--rbug-backdrop`, `--rbug-padding` and `--rbug-color-scheme` on the dialog or a parent. Set `autoCapture={false}` if users should choose their own attachments before any capture. App-level CSS variables and legacy theme tokens still work.
 
 ### Build a custom report UI
 
