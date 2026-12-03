@@ -59,7 +59,7 @@ import {
   uploadToThread,
   type SlackCtx,
 } from './slack.js';
-import { appendMeta, readMeta, type IssueMeta } from './thread.js';
+import { appendMeta, MAX_ACCOUNT_ID, readMeta, type IssueMeta } from './thread.js';
 import {
   consoleLogger,
   constantTimeEqual,
@@ -78,6 +78,7 @@ export { configFromEnv } from './config.js';
 export type { BugAppConfig, FeaturesConfig, Reporter } from './config.js';
 export type { Evidence, EvidenceEvent } from './evidence.js';
 export { loadOwnership, OwnershipError } from './ownership.js';
+export { legacySlackThread } from './thread.js';
 export type { OwnershipRegistry } from './ownership.js';
 export type { MatchCandidate } from './duplicates.js';
 export type { Logger } from './util.js';
@@ -263,7 +264,14 @@ export function createBugApp(config: BugAppConfig): BugApp {
 
   async function reporterFor(request: Request): Promise<Reporter | null> {
     try {
-      return await config.getReporter(request);
+      const reporter = await config.getReporter(request);
+      // A bad account id would silently turn account scoping off for that person, so it fails the request.
+      if (reporter && reporter.accountId !== undefined &&
+          (typeof reporter.accountId !== 'string' || !reporter.accountId || reporter.accountId.length > MAX_ACCOUNT_ID)) {
+        log.error('reporter_invalid_account');
+        return null;
+      }
+      return reporter;
     } catch {
       log.error('reporter_lookup_failed');
       return null;
@@ -390,21 +398,28 @@ export function createBugApp(config: BugAppConfig): BugApp {
   ): Promise<'full' | 'redacted' | null> {
     const gate = features.duplicates;
     if (!gate) return null;
-    const own = await isReporterRef(meta?.reporterRef, issue.id, reporter.id);
-    if (own) return 'full';
     const componentId = meta?.componentId ?? null;
-    if (gate.canRead) {
+    const readHook = async (): Promise<boolean> => {
       try {
-        const allowed = await gate.canRead(reporter, {
+        return !!gate.canRead && (await gate.canRead(reporter, {
           issueId: issue.id,
           componentId,
+          accountId: meta?.accountId ?? null,
           unverifiedReporterEmail: issueReporterEmail(issue.description),
-        });
-        return allowed ? 'full' : null;
+        })) === true;
       } catch {
-        return null;
+        return false;
       }
+    };
+    // Accounts are a wall. A reporter with an account sees only reports stamped with that account in the
+    // signed block, in full. A report from another account, or with no account, is not listed at all, not
+    // even redacted. canRead can only narrow this, never widen it.
+    if (reporter.accountId) {
+      if (!meta?.accountId || meta.accountId !== reporter.accountId) return null;
+      return gate.canRead ? ((await readHook()) ? 'full' : null) : 'full';
     }
+    if (await isReporterRef(meta?.reporterRef, issue.id, reporter.id)) return 'full';
+    if (gate.canRead) return (await readHook()) ? 'full' : null;
     return componentId && componentId === newComponentId ? 'redacted' : null;
   }
 
@@ -665,7 +680,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
     if (linear && config.linear && issue && description) {
       const wantRef = features.followUps || !!features.duplicates;
       const hasThread = !!(config.slack && threadTs);
-      if (hasThread || wantRef || ownerComponentId) {
+      if (hasThread || wantRef || ownerComponentId || reporter.accountId) {
         try {
           const reporterSlackId = hasThread ? await slackIdFor(reporter.email) : null;
           const updated = await appendMeta(
@@ -678,6 +693,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
                 : null,
               reporterRef: wantRef ? await reporterRef(issue.id, reporter.id) : null,
               componentId: ownerComponentId,
+              ...(reporter.accountId ? { accountId: reporter.accountId } : {}),
             },
             config.slack?.workspaceUrl,
           );
@@ -1070,7 +1086,21 @@ export function createBugApp(config: BugAppConfig): BugApp {
     }
     // Only a signed rBug block names a thread. Anything else in the description is ignored.
     const hookMeta = issue ? await metaOf(issue, 'webhook') : null;
-    const thread = hookMeta?.thread ?? null;
+    let thread = hookMeta?.thread ?? null;
+    // Issues filed before the signed block: the host may supply a parser, for status sync only. Never when
+    // a block exists (valid or not), and only for a thread in the configured channel, so an edited
+    // description cannot send posts to another channel.
+    if (!thread && !hookMeta && issue && features.legacyThread && config.slack
+        && !issue.description?.includes('## rBug metadata')) {
+      try {
+        const legacy = features.legacyThread(issue.description ?? '');
+        if (legacy && legacy.channelId === config.slack.channelId && /^\d{9,12}\.\d{4,8}$/.test(legacy.threadTs)) {
+          thread = { channelId: legacy.channelId, threadTs: legacy.threadTs, reporterSlackId: null };
+        }
+      } catch {
+        // A broken host parser means no sync for that issue, nothing else.
+      }
+    }
     if (!issue || !thread) return json({ ok: true, skipped: true });
 
     const link = `<${issue.url}|${slackEscape(issue.identifier)}>`;

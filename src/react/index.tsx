@@ -5,7 +5,10 @@ import type { ChangeEvent, CSSProperties, FormEvent, MouseEventHandler, ReactNod
 import { createRBugClient, RBugRequestError, type BugReportBody, type BugReportResult, type BugAppClientConfig, type MatchCandidate } from '../client/index.js';
 import { startEvidence, type EvidenceCapture } from '../client/evidence.js';
 import type { Evidence } from '../server/evidence.js';
-import { captureScreenshot, fileToBase64, normalizeImage } from './screenshot.js';
+import type { createScreenshotEditor } from '../client/screenshot.js';
+import {
+  captureScreenshot, createAttachments, fileToBase64, type Rect,
+} from '../client/screenshot.js';
 
 export interface ReportBugTriggerProps {
   /** Marks the trigger so its own click is never listed as a step. Spread it onto your button. */
@@ -33,7 +36,6 @@ const fallback: BugAppClientConfig = {
   draft: false,
   features: { steps: false, duplicates: false, followUps: false, linearSync: false },
 };
-const maxScreenshots = 5;
 const maxLength = 10_000;
 
 const color = 'var(--rbug-fg, var(--bug-app-fg, light-dark(#202124, #f3f4f6)))';
@@ -69,7 +71,6 @@ interface ReportSession {
   /** Called after a report is sent, to start the next trail from nothing. */
   clearEvidence: () => void;
   config: Promise<BugAppClientConfig>;
-  draft: Promise<string | null>;
   client: ReturnType<typeof createRBugClient>;
   controller: AbortController;
 }
@@ -121,17 +122,8 @@ export function ReportBugButton({
 
     const client = createRBugClient({ endpoint, headers, credentials });
     const config = client.getConfig(controller.signal).catch(() => fallback);
-    const draft = config.then(async (settings): Promise<string | null> => {
-      if (!settings.draft || !screenshot || controller.signal.aborted) return null;
-      const description = await client.draft({
-        base64: await fileToBase64(screenshot),
-        filename: screenshot.name,
-        mime: screenshot.type,
-      }, controller.signal);
-      return description?.slice(0, maxLength) ?? null;
-    }).catch(() => null);
     setSession({
-      screenshot, evidence, config, draft, client, controller,
+      screenshot, evidence, config, client, controller,
       clearEvidence: () => capture.current?.clear(),
     });
   }
@@ -176,6 +168,114 @@ function Thumbnail({ file, remove }: { file: File; remove: () => void }) {
   );
 }
 
+function ScreenshotEditor({ editor, confirm, remove, onCancel }: {
+  editor: ReturnType<typeof createScreenshotEditor>;
+  /** Attaches the edited image. Nothing is attached before this runs. */
+  confirm: () => Promise<void>;
+  remove: () => void;
+  onCancel: () => void;
+}) {
+  const file = editor.original;
+  const [url, setUrl] = useState('');
+  const [mode, setMode] = useState<'crop' | 'redact'>('redact');
+  const [drag, setDrag] = useState<{ from: { x: number; y: number }; to: { x: number; y: number } } | null>(null);
+  const [, refresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const image = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+
+  const point = (event: React.PointerEvent) => {
+    const el = image.current;
+    if (!el) return { x: 0, y: 0 };
+    const box = el.getBoundingClientRect();
+    const scale = el.naturalWidth / Math.max(1, box.width);
+    const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
+    return {
+      x: clamp((event.clientX - box.left) * scale, el.naturalWidth),
+      y: clamp((event.clientY - box.top) * scale, el.naturalHeight),
+    };
+  };
+  const rectOf = (a: { x: number; y: number }, b: { x: number; y: number }): Rect => ({
+    x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y),
+  });
+  const natural = { width: image.current?.naturalWidth || 1, height: image.current?.naturalHeight || 1 };
+  const place = (rect: Rect): CSSProperties => ({
+    position: 'absolute',
+    left: `${(rect.x / natural.width) * 100}%`, top: `${(rect.y / natural.height) * 100}%`,
+    width: `${(rect.width / natural.width) * 100}%`, height: `${(rect.height / natural.height) * 100}%`,
+    boxSizing: 'border-box', pointerEvents: 'none',
+  });
+
+  function finishDrag() {
+    if (!drag) return;
+    const rect = rectOf(drag.from, drag.to);
+    setDrag(null);
+    if (rect.width < 4 || rect.height < 4) return;
+    if (mode === 'crop') editor.setCrop(rect);
+    else editor.addRedaction(rect);
+    refresh((n) => n + 1);
+  }
+
+  async function done() {
+    setBusy(true);
+    setProblem('');
+    try {
+      await confirm();
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : 'Could not prepare screenshot.');
+      setBusy(false);
+    }
+  }
+
+  const edits = editor.edits;
+  return (
+    <div data-rbug-slot="form" style={{ display: 'grid', gap: '0.75rem' }}>
+      <p style={{ margin: 0 }}>
+        Cut anything private out of this screenshot before it is attached. Crop to the part that matters, and
+        draw black boxes over names, ids and other details. Only the edited image is sent.
+      </p>
+      <div style={actions}>
+        <button type="button" style={button} aria-pressed={mode === 'crop'} onClick={() => setMode('crop')}
+          data-rbug-slot="secondary">Crop</button>
+        <button type="button" style={button} aria-pressed={mode === 'redact'} onClick={() => setMode('redact')}
+          data-rbug-slot="secondary">Redact</button>
+        <button type="button" style={button} data-rbug-slot="secondary" disabled={!edits.redact?.length}
+          onClick={() => { editor.undoRedaction(); refresh((n) => n + 1); }}>Undo box</button>
+        <button type="button" style={button} data-rbug-slot="secondary" disabled={!edits.crop && !edits.redact?.length}
+          onClick={() => { editor.reset(); refresh((n) => n + 1); }}>Reset</button>
+      </div>
+      <small>{mode === 'crop' ? 'Drag to choose the area to keep.' : 'Drag to draw a black box. Add as many as you need.'}</small>
+      <div
+        style={{ position: 'relative', touchAction: 'none', cursor: 'crosshair', userSelect: 'none', lineHeight: 0 }}
+        onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); const p = point(event); setDrag({ from: p, to: p }); }}
+        onPointerMove={(event) => { if (drag) setDrag({ from: drag.from, to: point(event) }); }}
+        onPointerUp={finishDrag}
+        onPointerCancel={() => setDrag(null)}
+      >
+        {url && <img ref={image} src={url} alt="Captured screenshot" draggable={false} onLoad={() => refresh((n) => n + 1)}
+          style={{ display: 'block', maxWidth: '100%', maxHeight: '50dvh', margin: '0 auto' }} />}
+        {edits.redact?.map((rect, index) => <div key={index} style={{ ...place(rect), background: '#000' }} />)}
+        {edits.crop && <div style={{ ...place(edits.crop), outline: '2px dashed #2459a6', boxShadow: '0 0 0 9999px #0006' }} />}
+        {drag && <div style={{ ...place(rectOf(drag.from, drag.to)), background: mode === 'redact' ? '#000a' : 'transparent', outline: '2px dashed #2459a6' }} />}
+      </div>
+      {problem && <div role="alert">{problem}</div>}
+      <div style={actions}>
+        <button type="button" data-rbug-slot="submit" style={{ ...button, borderColor: 'var(--rbug-accent, var(--bug-app-accent, #2459a6))' }}
+          disabled={busy} onClick={() => { void done(); }}>{busy ? 'Preparing' : 'Done'}</button>
+        <button type="button" data-rbug-slot="secondary" style={button} disabled={busy}
+          onClick={remove}>Remove screenshot</button>
+        <button type="button" data-rbug-slot="secondary" style={button} disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function ReportDialog({ session, close, onSubmitted, className }: {
   session: ReportSession;
   close: () => void;
@@ -190,10 +290,20 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   const [area, setArea] = useState('');
   const [description, setDescription] = useState('');
   const [expected, setExpected] = useState('');
-  const nextShotId = useRef(1);
-  const [shots, setShots] = useState(() =>
-    session.screenshot ? [{ id: 0, file: session.screenshot }] : [],
-  );
+  // Every image, captured or picked, waits for its crop and redact step. Only edited images are ever
+  // attached, uploaded or drafted from, and only after the person confirms them.
+  const [attachments] = useState(() => {
+    const list = createAttachments({
+      client: session.client,
+      signal: session.controller.signal,
+      draft: async () => (await session.config).draft,
+    });
+    if (session.screenshot) list.addCaptured(session.screenshot);
+    return list;
+  });
+  const [, rerender] = useState(0);
+  const refreshAttachments = () => rerender((n) => n + 1);
+  const shots = attachments.attached;
   const addingFiles = useRef(false);
   const [adding, setAdding] = useState(false);
   const [attachmentMessage, setAttachmentMessage] = useState('');
@@ -205,7 +315,9 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   const [similar, setSimilar] = useState<MatchCandidate[]>([]);
   const checkedSimilar = useRef(false);
   const [followUp, setFollowUp] = useState('');
-  const [followUpShots, setFollowUpShots] = useState<File[]>([]);
+  // Follow-up screenshots go through the same crop and redact step. A draft is never requested for them.
+  const [followUpFiles] = useState(() => createAttachments({ draft: false }));
+  const followUpShots = followUpFiles.attached;
   const [followUpState, setFollowUpState] = useState<'idle' | 'sending' | 'sent'>('idle');
   const [followUpError, setFollowUpError] = useState('');
 
@@ -229,15 +341,20 @@ function ReportDialog({ session, close, onSubmitted, className }: {
       setConfig({ ...fallback, ...settings, features: { ...fallback.features, ...settings.features } });
       setTier((value) => settings.tiers.includes(value) ? value : settings.tiers[0] ?? 'P2');
       setArea(settings.areas?.[0] ?? '');
-      setDrafting(settings.draft && !!session.screenshot);
-    });
-    void session.draft.then((draft) => {
-      if (!mounted) return;
-      setDrafting(false);
-      if (draft) setDescription((value) => value || draft);
     });
     return () => { mounted = false; };
   }, [session]);
+
+  async function confirmScreenshot() {
+    const { draft } = await attachments.confirm();
+    refreshAttachments();
+    setDrafting(true);
+    void draft.then((text) => {
+      if (session.controller.signal.aborted) return;
+      setDrafting(false);
+      if (text) setDescription((value) => value || text.slice(0, maxLength));
+    });
+  }
 
   function closeDialog() {
     dialog.current?.close();
@@ -248,26 +365,12 @@ function ReportDialog({ session, close, onSubmitted, className }: {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
     if (!files.length || addingFiles.current) return;
-
-    const slots = maxScreenshots - shots.length;
-    const limitMessage = 'You can attach up to 5 screenshots.';
-    setAttachmentMessage(files.length >= slots ? limitMessage : '');
-    if (slots === 0) return;
-
     addingFiles.current = true;
     setAdding(true);
-    const results = await Promise.allSettled(files.slice(0, slots).map(normalizeImage));
+    const message = await attachments.addPicked(files);
     if (session.controller.signal.aborted) return;
-    const added = results.flatMap((outcome) =>
-      outcome.status === 'fulfilled' ? [{ id: nextShotId.current++, file: outcome.value }] : [],
-    );
-    setShots((current) => [...current, ...added]);
-    const failure = results.find((outcome) => outcome.status === 'rejected');
-    if (failure) {
-      const reason = failure.reason instanceof Error && !(failure.reason instanceof DOMException)
-        ? failure.reason.message : 'Could not read screenshot.';
-      setAttachmentMessage(files.length > slots ? `${reason} ${limitMessage}` : reason);
-    }
+    setAttachmentMessage(message);
+    refreshAttachments();
     addingFiles.current = false;
     setAdding(false);
   }
@@ -327,7 +430,7 @@ function ReportDialog({ session, close, onSubmitted, className }: {
         session.clearEvidence();
         setResult(data);
         setSimilar([]);
-        setShots([]);
+        attachments.clear();
       }
     } catch (cause) {
       if (!session.controller.signal.aborted) {
@@ -344,12 +447,10 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   async function addFollowUpShots(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
-    const results = await Promise.allSettled(files.slice(0, maxScreenshots - followUpShots.length).map(normalizeImage));
+    const message = await followUpFiles.addPicked(files);
     if (session.controller.signal.aborted) return;
-    setFollowUpShots((current) => [
-      ...current,
-      ...results.flatMap((outcome) => outcome.status === 'fulfilled' ? [outcome.value] : []),
-    ]);
+    setFollowUpError(message);
+    refreshAttachments();
   }
 
   async function sendFollowUp(event: FormEvent<HTMLFormElement>) {
@@ -361,14 +462,14 @@ function ReportDialog({ session, close, onSubmitted, className }: {
       await session.client.followUp({
         issue: result.linear_issue_id,
         detail: followUp,
-        screenshots: await Promise.all(followUpShots.map(async (file) => ({
+        screenshots: await Promise.all(followUpShots.map(async ({ file }) => ({
           base64: await fileToBase64(file), filename: file.name, mime: file.type,
         }))),
       }, session.controller.signal);
       if (session.controller.signal.aborted) return;
       setFollowUpState('sent');
       setFollowUp('');
-      setFollowUpShots([]);
+      followUpFiles.clear();
     } catch (cause) {
       if (session.controller.signal.aborted) return;
       setFollowUpState('idle');
@@ -405,7 +506,15 @@ function ReportDialog({ session, close, onSubmitted, className }: {
             {result.joined_existing && <p>Added to the existing report.</p>}
             {result.partial_error && <p>{result.partial_error}</p>}
             {config.features.followUps && result.linear_issue_id && !result.joined_existing && (
-              followUpState === 'sent' ? <p role="status">Details added.</p> : (
+              followUpState === 'sent' ? <p role="status">Details added.</p> : followUpFiles.editor ? (
+                <ScreenshotEditor
+                  key={`f${followUpFiles.attached.length}:${followUpFiles.waiting}`}
+                  editor={followUpFiles.editor}
+                  confirm={async () => { await followUpFiles.confirm(); refreshAttachments(); }}
+                  remove={() => { followUpFiles.remove(); refreshAttachments(); }}
+                  onCancel={() => { while (followUpFiles.editor) followUpFiles.remove(); refreshAttachments(); }}
+                />
+              ) : (
                 <form data-rbug-slot="form" onSubmit={sendFollowUp} style={{ display: 'grid', gap: '0.5rem', marginBottom: '0.75rem' }}>
                   <label data-rbug-slot="field" style={field}>
                     Add more detail
@@ -429,6 +538,14 @@ function ReportDialog({ session, close, onSubmitted, className }: {
             )}
             <button type="button" data-rbug-slot="secondary" style={button} onClick={closeDialog}>Close</button>
           </>
+        ) : attachments.editor ? (
+          <ScreenshotEditor
+            key={`r${attachments.attached.length}:${attachments.waiting}`}
+            editor={attachments.editor}
+            confirm={confirmScreenshot}
+            remove={() => { attachments.remove(); refreshAttachments(); }}
+            onCancel={closeDialog}
+          />
         ) : similar.length > 0 ? (
           <div data-rbug-slot="form" style={{ display: 'grid', gap: '0.75rem' }}>
             <p style={{ margin: 0 }}>These open reports look similar. Is yours the same problem?</p>
@@ -486,7 +603,8 @@ function ReportDialog({ session, close, onSubmitted, className }: {
               <div style={actions}>
                 {shots.map(({ id, file }) => (
                   <Thumbnail key={id} file={file} remove={() => {
-                    setShots((current) => current.filter((shot) => shot.id !== id));
+                    attachments.removeAttached(id);
+                    refreshAttachments();
                     setAttachmentMessage('');
                   }} />
                 ))}

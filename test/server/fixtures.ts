@@ -191,9 +191,9 @@ export function reporterRefFor(issueId: string, reporterId: string): string {
 }
 
 /** The signature rBug computes for a metadata block, for tests that need a valid or tampered one. */
-export function metaSignature(issueId: string, block: { channel?: string; ts?: string; slack?: string; component?: string; ref?: string }): string {
+export function metaSignature(issueId: string, block: { channel?: string; ts?: string; slack?: string; component?: string; ref?: string; account?: string }): string {
   return createHmac('sha256', linear.apiKey)
-    .update(['rbug-meta-v1', issueId, block.channel ?? '', block.ts ?? '', block.slack ?? '', block.component ?? '', block.ref ?? ''].join('|'))
+    .update(['rbug-meta-v1', issueId, block.channel ?? '', block.ts ?? '', block.slack ?? '', block.component ?? '', block.ref ?? '', ...(block.account ? [`acct:${block.account}`] : [])].join('|'))
     .digest('hex');
 }
 
@@ -205,7 +205,10 @@ export function signNode<T extends { id: string; description?: string | null }>(
   const pick = (label: string) => new RegExp(`^\\*\\*${label}:\\*\\* \`([^\`]+)\``, 'm').exec(block)?.[1];
   const signature = metaSignature(node.id, {
     channel: pick('Slack channel'), ts: pick('Slack thread ts'), slack: pick('Reporter Slack'),
-    component: pick('Component'), ref: pick('rBug reporter ref'),
+    component: pick('Component'), ref: pick('rBug reporter ref'), account: pick('Account'),
   });
   return { ...node, description: node.description.replace(SIGN, signature) };
 }
+
+/** The base64url form of an account id, as stored in the block. */
+export const accountBlock = (id: string) => `**Account:** \`${Buffer.from(id).toString('base64url')}\``;

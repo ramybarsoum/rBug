@@ -8,6 +8,7 @@ export interface ResolvedFeatures {
   duplicates: { lookbackDays: number; maxCandidates: number; canRead?: DuplicatesOptions['canRead']; summaryCacheSize: number; rewriteVagueTitles: boolean } | false;
   followUps: boolean;
   linearSync: boolean;
+  legacyThread?: (description: string) => { channelId: string; threadTs: string } | null;
   generatedTitles: boolean;
   /** Per-report gate for generated titles. Absent means always. */
   titleWhen?: NonNullable<Exclude<FeaturesConfig['generatedTitles'], boolean>>['when'];
@@ -73,14 +74,15 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
     throw new FeatureConfigError('features.followUps needs Linear. Set linear.apiKey and linear.teamId, or turn followUps off.');
   }
 
-  if (f.linearSync === true) {
+  if (f.linearSync) {
     if (!secret) throw new FeatureConfigError('features.linearSync needs linear.webhookSecret.');
     if (!config.slack) throw new FeatureConfigError('features.linearSync needs Slack. Set slack.botToken and slack.channelId.');
   }
-  const linearSync = f.linearSync ?? !!secret;
+  const linearSync = f.linearSync === undefined ? !!secret : !!f.linearSync;
 
   return { steps, duplicates, followUps: !!f.followUps, linearSync,
     generatedTitles: !!f.generatedTitles,
+    legacyThread: typeof f.linearSync === 'object' ? f.linearSync.legacyThread : undefined,
     titleWhen: typeof f.generatedTitles === 'object' ? f.generatedTitles.when : undefined,
   };
 }
