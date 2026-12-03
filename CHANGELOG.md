@@ -2,6 +2,16 @@
 
 ## 0.5.0
 
+Security and correctness fixes found in review:
+
+- Thread, reporter and component metadata is now one signed block at the end of the issue (`## rBug metadata`, HMAC keyed with the Linear key and issue id). Only a verified block is used, report text that looks like a marker is escaped, and the webhook and follow-ups ignore issues without a valid block. Issues created by earlier versions have an unsigned block and are no longer synced to Slack.
+- Duplicate matching no longer leaks report text. Non-readable issues are listed by component and page only (capped at 3), never scored or filtered by text. `/matches` has a per-reporter token bucket. Authorship is proved only by the signed reference, which is now stored whenever `duplicates` or `followUps` is on. `canRead` receives the email as `unverifiedReporterEmail`. All not-joinable cases return one 403.
+- Generated titles and summaries are a separate opt-in, `features.generatedTitles` (needs `openai`). Upgrading with an openai key set for drafts sends nothing new. `rewriteVagueTitles` needs it. The README states the PHI limits and the BAA requirement.
+- Path masking: any segment that is not plainly a word becomes `:id`, and with a registry unknown words are masked too. Routing reasons use the masked route.
+- Cancelled fetch and XHR requests are no longer recorded as failures. Removing the collector no longer clobbers wrappers installed after it.
+- The component for a report uses the most recent failed request, and an unrelated endpoint no longer overrides the page's component.
+- Linear webhook deliveries are handled once.
+
 Feature modules, and the end of areas.
 
 - Added `features` config. `steps`, `duplicates`, `followUps` and `linearSync` are each opt-in, do nothing when off, and fail startup with a clear message when a prerequisite is missing. `GET /config` returns the enabled set and the widget only shows what is on. `RBUG_FEATURES` turns modules on from the environment.

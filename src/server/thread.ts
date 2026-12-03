@@ -1,8 +1,11 @@
 import { isSlackUserId } from './slack.js';
+import { constantTimeEqual, hmacHex } from './util.js';
 
 /**
- * The Slack thread for a report is stored in the Linear issue description.
- * That lets the Linear webhook reply in the right thread without a database.
+ * Everything rBug needs to find its way back from a Linear issue is stored in one trailing block of the
+ * issue description: the Slack thread, a proof of who filed the report, and the component. The block is
+ * signed with an HMAC keyed by the Linear API key and the issue id, and only a block with a valid
+ * signature is ever used. Text a reporter writes, or a description someone edits, cannot redirect posts.
  */
 export interface ThreadRef {
   channelId: string;
@@ -11,53 +14,95 @@ export interface ThreadRef {
   reporterSlackId?: string | null;
 }
 
-const HEADING = '## Slack thread sync';
+export interface IssueMeta {
+  thread: ThreadRef | null;
+  /** HMAC of the issue id and the reporter id. Present when follow-ups or duplicates are on. */
+  reporterRef: string | null;
+  componentId: string | null;
+}
+
+const HEADING = '## rBug metadata';
 
 function permalink(ref: ThreadRef, workspaceUrl: string): string {
   return `${workspaceUrl.replace(/\/$/, '')}/archives/${ref.channelId}/p${ref.threadTs.replace('.', '')}`;
 }
 
-export function appendThreadMetadata(
+function canonical(issueId: string, m: IssueMeta): string {
+  return [
+    'rbug-meta-v1',
+    issueId,
+    m.thread?.channelId ?? '',
+    m.thread?.threadTs ?? '',
+    m.thread?.reporterSlackId ?? '',
+    m.componentId ?? '',
+    m.reporterRef ?? '',
+  ].join('|');
+}
+
+/** Appends the signed block. Call once, after the issue exists, so the signature can cover its id. */
+export async function appendMeta(
   description: string,
-  ref: ThreadRef,
+  issueId: string,
+  key: string,
+  meta: IssueMeta,
   workspaceUrl?: string | null,
-): string {
-  if (extractThreadMetadata(description)) return description;
-  const lines = [
-    HEADING,
-    `**Slack channel:** \`${ref.channelId}\``,
-    `**Slack thread ts:** \`${ref.threadTs}\``,
-  ];
-  if (isSlackUserId(ref.reporterSlackId)) lines.push(`**Reporter Slack:** \`${ref.reporterSlackId}\``);
-  if (workspaceUrl) lines.push(`**Slack thread:** ${permalink(ref, workspaceUrl)}`);
+): Promise<string> {
+  const thread = meta.thread && isSlackUserId(meta.thread.reporterSlackId)
+    ? meta.thread
+    : meta.thread && { ...meta.thread, reporterSlackId: null };
+  const clean: IssueMeta = { ...meta, thread: thread ?? null };
+  const lines = [HEADING];
+  if (clean.thread) {
+    lines.push(`**Slack channel:** \`${clean.thread.channelId}\``, `**Slack thread ts:** \`${clean.thread.threadTs}\``);
+    if (clean.thread.reporterSlackId) lines.push(`**Reporter Slack:** \`${clean.thread.reporterSlackId}\``);
+    if (workspaceUrl) lines.push(`**Slack thread:** ${permalink(clean.thread, workspaceUrl)}`);
+  }
+  if (clean.componentId) lines.push(`**Component:** \`${clean.componentId}\``);
+  if (clean.reporterRef) lines.push(`**rBug reporter ref:** \`${clean.reporterRef}\``);
+  lines.push(`**rBug signature:** \`${await hmacHex(key, canonical(issueId, clean))}\``);
   return `${description.trimEnd()}\n\n---\n\n${lines.join('\n')}`;
 }
 
-export function extractThreadMetadata(description: string | null | undefined): ThreadRef | null {
-  if (!description) return null;
-  const channel = description.match(/\*\*Slack channel:\*\*\s+`([A-Z0-9]+)`/);
-  const thread = description.match(/\*\*Slack thread ts:\*\*\s+`(\d+\.\d+)`/);
-  if (!channel?.[1] || !thread?.[1]) return null;
-  const reporter = description.match(/\*\*Reporter Slack:\*\*\s+`([A-Z0-9]+)`/);
-  return {
-    channelId: channel[1],
-    threadTs: thread[1],
-    reporterSlackId: isSlackUserId(reporter?.[1]) ? reporter[1] : null,
-  };
+function field(block: string, label: string, value: string): string | null {
+  return block.match(new RegExp(`^\\*\\*${label}:\\*\\* \`(${value})\`$`, 'm'))?.[1] ?? null;
 }
-
-const REPORTER_REF = /\*\*rBug reporter ref:\*\*\s+`([a-f0-9]{64})`/;
 
 /**
- * Proof of who filed a report, stored in the Linear description so follow-ups need no database.
- * The value is an HMAC of the issue id and the reporter id, so it names nobody and cannot be forged.
+ * Reads only the last metadata block, and only when its signature verifies. Returns null for issues
+ * without a valid block, including anything planted in the report text or added by editing.
  */
-export function appendReporterRef(description: string, ref: string): string {
-  if (extractReporterRef(description)) return description;
-  const divider = extractThreadMetadata(description) ? '\n\n' : '\n\n---\n\n';
-  return `${description.trimEnd()}${divider}**rBug reporter ref:** \`${ref}\``;
+export async function readMeta(
+  description: string | null | undefined,
+  issueId: string,
+  key: string,
+): Promise<IssueMeta | null> {
+  if (!description) return null;
+  const at = description.lastIndexOf(`\n${HEADING}\n`);
+  if (at === -1) return null;
+  const block = description.slice(at + 1);
+  const signature = field(block, 'rBug signature', '[a-f0-9]{64}');
+  if (!signature) return null;
+
+  const channel = field(block, 'Slack channel', '[A-Z0-9]+');
+  const ts = field(block, 'Slack thread ts', '\\d+\\.\\d+');
+  const reporterSlack = field(block, 'Reporter Slack', '[A-Z0-9]+');
+  const meta: IssueMeta = {
+    thread: channel && ts
+      ? { channelId: channel, threadTs: ts, reporterSlackId: isSlackUserId(reporterSlack) ? reporterSlack : null }
+      : null,
+    reporterRef: field(block, 'rBug reporter ref', '[a-f0-9]{64}'),
+    componentId: field(block, 'Component', '[A-Za-z0-9._-]+'),
+  };
+  return constantTimeEqual(signature, await hmacHex(key, canonical(issueId, meta))) ? meta : null;
 }
 
-export function extractReporterRef(description: string | null | undefined): string | null {
-  return description?.match(REPORTER_REF)?.[1] ?? null;
+/**
+ * Report text is embedded in the description. A line that looks like one of rBug's own markers is
+ * escaped so it cannot be mistaken for one.
+ */
+export function neutralize(text: string): string {
+  return text.replace(
+    /^([ \t]*)(\*\*(?:Slack|Reporter|rBug|Component|Severity|Page|URL|Browser|Layer|Assignee|Reason|Signals)\b|##\s*rBug|---\s*$)/gm,
+    '$1\\$2',
+  );
 }

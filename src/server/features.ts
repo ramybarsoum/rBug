@@ -8,6 +8,7 @@ export interface ResolvedFeatures {
   duplicates: { lookbackDays: number; maxCandidates: number; canRead?: DuplicatesOptions['canRead']; summaryCacheSize: number; rewriteVagueTitles: boolean } | false;
   followUps: boolean;
   linearSync: boolean;
+  generatedTitles: boolean;
 }
 
 /** What GET /config tells the widget. Only what is on is usable. */
@@ -59,8 +60,11 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
     };
   }
 
-  if (typeof f.duplicates === 'object' && f.duplicates.rewriteVagueTitles && !config.openai) {
-    throw new FeatureConfigError('features.duplicates.rewriteVagueTitles needs openai. Set openai.apiKey or turn it off.');
+  if (f.generatedTitles && !config.openai) {
+    throw new FeatureConfigError('features.generatedTitles needs openai. Set openai.apiKey or turn generatedTitles off.');
+  }
+  if (typeof f.duplicates === 'object' && f.duplicates.rewriteVagueTitles && !f.generatedTitles) {
+    throw new FeatureConfigError('features.duplicates.rewriteVagueTitles needs features.generatedTitles.');
   }
 
   if (f.followUps && !config.linear) {
@@ -73,7 +77,7 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
   }
   const linearSync = f.linearSync ?? !!secret;
 
-  return { steps, duplicates, followUps: !!f.followUps, linearSync };
+  return { steps, duplicates, followUps: !!f.followUps, linearSync, generatedTitles: !!f.generatedTitles };
 }
 
 export function clientFeatures(features: ResolvedFeatures): ClientFeatures {

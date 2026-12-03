@@ -1,3 +1,4 @@
+import { neutralize } from './thread.js';
 import { b64ToBytes, timeoutSignal } from './util.js';
 
 const LINEAR_API = 'https://api.linear.app/graphql';
@@ -218,8 +219,8 @@ export function buildDescription(f: DescriptionFields): string {
   if (f.url) meta.push(`**URL:** ${f.url}`);
   if (f.userAgent) meta.push(`**Browser:** ${f.userAgent}`);
 
-  const parts = [meta.join('\n'), `## What happened\n\n${f.whatHappened.trim()}`];
-  if (f.expected?.trim()) parts.push(`## Expected\n\n${f.expected.trim()}`);
+  const parts = [meta.join('\n'), `## What happened\n\n${neutralize(f.whatHappened.trim())}`];
+  if (f.expected?.trim()) parts.push(`## Expected\n\n${neutralize(f.expected.trim())}`);
   parts.push(...stepsSection(f.steps), ...routingSection(f.routing));
   if (f.screenshotUrls.length > 0) {
     parts.push(
@@ -265,8 +266,8 @@ export interface AlsoReportedFields {
 export function buildAlsoReported(f: AlsoReportedFields): string {
   const meta = [`**Also reported by:** ${whoLine(f.reporterName, f.reporterEmail)}`, `**Severity:** ${f.tier}`];
   if (f.route) meta.push(`**Page:** \`${f.route}\``);
-  const parts = [meta.join('\n'), `## What happened\n\n${f.whatHappened.trim()}`];
-  if (f.expected?.trim()) parts.push(`## Expected\n\n${f.expected.trim()}`);
+  const parts = [meta.join('\n'), `## What happened\n\n${neutralize(f.whatHappened.trim())}`];
+  if (f.expected?.trim()) parts.push(`## Expected\n\n${neutralize(f.expected.trim())}`);
   parts.push(...stepsSection(f.steps), ...screenshotsSection(f.screenshotUrls));
   return parts.join('\n\n');
 }
@@ -281,7 +282,7 @@ export interface FollowUpFields {
 export function buildFollowUp(f: FollowUpFields): string {
   return [
     `**Follow-up from the reporter:** ${f.reporterName}`,
-    `## Added detail\n\n${f.detail.trim()}`,
+    `## Added detail\n\n${neutralize(f.detail.trim())}`,
     ...screenshotsSection(f.screenshotUrls),
   ].join('\n\n');
 }

@@ -9,7 +9,7 @@ const BASE64ISH = /^[A-Za-z0-9+_=-]{24,}$/;
 
 export const ID_PLACEHOLDER = ':id';
 
-function isIdSegment(segment: string): boolean {
+function isLooseIdSegment(segment: string): boolean {
   return (
     NUMERIC.test(segment) ||
     UUID.test(segment) ||
@@ -21,12 +21,38 @@ function isIdSegment(segment: string): boolean {
   );
 }
 
-/** Replaces id-like path segments with ":id". Input must be a pathname with no query or fragment. */
-export function normalizePath(path: string): string {
+/** Words an app route can be made of, such as "orders" or "order-history". */
+const WORD = /^[a-z]+(?:-[a-z]+)*$/i;
+const VERSION = /^v\d{1,2}$/i;
+
+export type PathWords = ReadonlySet<string>;
+
+export function pathWordSet(words: readonly string[] | undefined): PathWords | undefined {
+  return words ? new Set(words.map((w) => w.toLowerCase())) : undefined;
+}
+
+/**
+ * Keeps a segment only when it is plainly a word: letters and hyphens, or a version such as v2. Anything
+ * with a digit, a dot, an underscore, an @ or any other character becomes ":id", so identifiers of any
+ * shape ("MRN00123456", "order-98765", "123.pdf", tokens) are removed. With an allowlist of path words
+ * (from the ownership registry), a word that is not on it is also replaced, which removes slugs such as
+ * names. Input must be a pathname with no query or fragment.
+ */
+export function normalizePath(path: string, words?: PathWords): string {
   const out = path
     .split('/')
-    .map((segment) => (segment && isIdSegment(segment) ? ID_PLACEHOLDER : segment))
+    .map((segment) => {
+      if (!segment || segment === ID_PLACEHOLDER || VERSION.test(segment)) return segment;
+      if (isLooseIdSegment(segment) || !WORD.test(segment)) return ID_PLACEHOLDER;
+      return words && !words.has(segment.toLowerCase()) ? ID_PLACEHOLDER : segment;
+    })
     .join('/');
+  return out.startsWith('/') ? out : `/${out}`;
+}
+
+/** File paths from stack frames keep dots and underscores, and only lose id-like segments. */
+function normalizeFramePath(path: string): string {
+  const out = path.split('/').map((s) => (s && isLooseIdSegment(s) ? ID_PLACEHOLDER : s)).join('/');
   return out.startsWith('/') ? out : `/${out}`;
 }
 
@@ -44,6 +70,7 @@ export function normalizeEndpoint(
   method: string,
   url: string,
   pageOrigin: string,
+  words?: PathWords,
 ): NormalizedEndpoint | null {
   let parsed: URL;
   try {
@@ -54,14 +81,14 @@ export function normalizeEndpoint(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   const verb = (method || 'GET').toUpperCase();
   if (parsed.origin !== pageOrigin) return { method: verb, endpoint: parsed.host.toLowerCase() };
-  return { method: verb, endpoint: normalizePath(parsed.pathname) };
+  return { method: verb, endpoint: normalizePath(parsed.pathname, words) };
 }
 
 /** A page route: pathname only, ids replaced. Returns null for anything that is not a URL or path. */
-export function normalizeRoute(urlOrPath: string, pageOrigin = 'http://localhost'): string | null {
+export function normalizeRoute(urlOrPath: string, pageOrigin = 'http://localhost', words?: PathWords): string | null {
   try {
     const parsed = new URL(urlOrPath, pageOrigin);
-    return normalizePath(parsed.pathname);
+    return normalizePath(parsed.pathname, words);
   } catch {
     return null;
   }
@@ -77,7 +104,7 @@ export function normalizeFrameFile(raw: string): string | null {
     .replace(/^(?:\.\/)+/, '')
     .replace(/^\/+/, '');
   if (!file || /\s/.test(file) || file.length > 200) return null;
-  return normalizePath(file).slice(1);
+  return normalizeFramePath(file).slice(1);
 }
 
 const FRAME = /\(?([^\s()]+?):(\d+):\d+\)?$/;

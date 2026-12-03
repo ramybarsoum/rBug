@@ -13,7 +13,8 @@ export interface Reporter {
 export interface DuplicateCandidate {
   issueId: string;
   componentId: string | null;
-  reporterEmail?: string | null;
+  /** From the issue text, which anyone with Linear access can edit. A hint only, never proof of authorship. */
+  unverifiedReporterEmail?: string | null;
 }
 
 export interface FeaturesConfig {
@@ -30,10 +31,16 @@ export interface FeaturesConfig {
      */
     /** Candidates kept in the in-memory summary cache (default 500). */
     summaryCacheSize?: number;
-    /** Write a generated title back to Linear for vague titles. Needs `openai`. Default false. */
+    /** Write a generated title back to Linear for vague titles. Needs `generatedTitles`. Default false. */
     rewriteVagueTitles?: boolean;
     canRead?: (reporter: Reporter, candidate: DuplicateCandidate) => boolean | Promise<boolean>;
   };
+  /**
+   * Send the report description (and a short evidence summary) to the configured OpenAI model to write
+   * clearer issue titles and one-line summaries. Needs `openai`. Default off: an openai key alone only
+   * enables screenshot drafts.
+   */
+  generatedTitles?: boolean;
   /** Let the original reporter add detail to a report. Needs Linear. Default off. */
   followUps?: boolean;
   /** Post Linear status changes to the Slack thread. Needs linear.webhookSecret. Default on when the secret is set. */
@@ -144,7 +151,7 @@ export function configFromEnv(
   return config;
 }
 
-const FEATURE_NAMES = ['steps', 'duplicates', 'followUps', 'linearSync'] as const;
+const FEATURE_NAMES = ['steps', 'duplicates', 'followUps', 'linearSync', 'generatedTitles'] as const;
 
 function featuresFromList(names: string[]): FeaturesConfig {
   const features: FeaturesConfig = {};

@@ -1,11 +1,13 @@
 import type { BugAppConfig, Reporter } from './config.js';
 import { draftFromScreenshot, isBoundedPng } from './draft.js';
 import {
-  findSimilarIssues,
+  findCandidates,
   isJoinable,
-  issueComponentId,
   issueReporterEmail,
+  matchTerms,
   parseMatchInput,
+  scoreIssue,
+  toCandidate,
   type MatchCandidate,
 } from './duplicates.js';
 import {
@@ -16,6 +18,7 @@ import {
   type EvidenceSummary,
 } from './evidence.js';
 import { clientFeatures, resolveFeatures, type ClientFeatures } from './features.js';
+import { normalizeRoute as maskRoute, pathWordSet } from '../shared/normalize.js';
 import {
   addComment,
   buildAlsoReported,
@@ -35,6 +38,7 @@ import {
   createUserDirectory,
   loadOwnership,
   resolveRole,
+  routeWords,
   type OwnershipRegistry,
 } from './ownership.js';
 import { routeOwner } from './route-owner.js';
@@ -53,12 +57,7 @@ import {
   uploadToThread,
   type SlackCtx,
 } from './slack.js';
-import {
-  appendReporterRef,
-  appendThreadMetadata,
-  extractReporterRef,
-  extractThreadMetadata,
-} from './thread.js';
+import { appendMeta, readMeta, type IssueMeta } from './thread.js';
 import {
   consoleLogger,
   constantTimeEqual,
@@ -89,6 +88,10 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_WEBHOOK_AGE_MS = 10 * 60 * 1000;
 const DRAFT_COOLDOWN_MS = 10_000;
 const FOLLOW_UP_COOLDOWN_MS = 3_000;
+const MATCH_BURST = 6;
+const MATCH_REFILL_MS = 10_000;
+const REDACTED_CAP = 3;
+const DELIVERY_TTL_MS = 15 * 60 * 1000;
 const SLACK_STEP_LINES = 8;
 
 /** What the browser sends to POST <base>. */
@@ -214,7 +217,15 @@ export function createBugApp(config: BugAppConfig): BugApp {
   const directory = linear && ownership ? createUserDirectory(linear) : null;
   const recentDrafts = new Map<string, number>();
   const recentFollowUps = new Map<string, number>();
-  const titleModel: TitleModel | null = config.openai
+  const matchBuckets = new Map<string, { tokens: number; at: number }>();
+  const seenDeliveries = new Map<string, number>();
+  const pathWords = ownership ? routeWords(ownership) : undefined;
+  const words = pathWordSet(pathWords);
+  const stepLimits = features.steps ? { ...features.steps, ...(pathWords ? { pathWords } : {}) } : false;
+  /** The page as the router and evidence see it: ids and, with a registry, unknown words masked. */
+  const maskedRoute = (route: string | null) => (route ? maskRoute(route, 'http://localhost', words) : null);
+  // An openai key alone only enables screenshot drafts. Titles and summaries are a separate opt-in.
+  const titleModel: TitleModel | null = config.openai && features.generatedTitles
     ? { apiKey: config.openai.apiKey, model: config.openai.model ?? 'gpt-4.1-mini', appName, fetch: doFetch }
     : null;
   const summaries = new SummaryCache(features.duplicates ? features.duplicates.summaryCacheSize : 1);
@@ -348,30 +359,34 @@ export function createBugApp(config: BugAppConfig): BugApp {
   }
 
   function componentFor(route: string | null): string | null {
-    return ownership && route ? routeOwner(ownership, null, { text: '', route }).componentId : null;
+    const masked = maskedRoute(route);
+    return ownership && masked ? routeOwner(ownership, null, { text: '', route: masked }).componentId : null;
   }
 
   /**
-   * The read gate for duplicates. 'full': reports the reporter filed, or that canRead allows.
-   * 'redacted': without canRead, same component as the new report, no report text. null: not visible.
+   * The read gate for duplicates. 'full': reports the reporter filed (proved by the signed reference, never
+   * by an email in the text), or that canRead allows. 'redacted': without canRead, same component as the new
+   * report, no report text. null: not visible. Nothing here looks at what the report says.
    */
   async function readAccess(
     reporter: Reporter,
     issue: LinearIssue,
     newComponentId: string | null,
+    meta: IssueMeta | null,
   ): Promise<'full' | 'redacted' | null> {
     const gate = features.duplicates;
     if (!gate) return null;
-    const email = issueReporterEmail(issue.description);
-    const stored = extractReporterRef(issue.description);
-    const own =
-      (!!email && !!reporter.email && email.toLowerCase() === reporter.email.toLowerCase()) ||
-      (!!stored && constantTimeEqual(stored, await reporterRef(issue.id, reporter.id)));
+    const own = !!meta?.reporterRef && constantTimeEqual(meta.reporterRef, await reporterRef(issue.id, reporter.id));
     if (own) return 'full';
-    const componentId = issueComponentId(issue.description);
+    const componentId = meta?.componentId ?? null;
     if (gate.canRead) {
       try {
-        return (await gate.canRead(reporter, { issueId: issue.id, componentId, reporterEmail: email })) ? 'full' : null;
+        const allowed = await gate.canRead(reporter, {
+          issueId: issue.id,
+          componentId,
+          unverifiedReporterEmail: issueReporterEmail(issue.description),
+        });
+        return allowed ? 'full' : null;
       } catch {
         return null;
       }
@@ -379,22 +394,27 @@ export function createBugApp(config: BugAppConfig): BugApp {
     return componentId && componentId === newComponentId ? 'redacted' : null;
   }
 
+  /** The signed metadata of an issue, or null when it has none that verifies. */
+  function metaOf(issue: Pick<LinearIssue, 'id' | 'description'>): Promise<IssueMeta | null> {
+    return readMeta(issue.description, issue.id, config.linear?.apiKey ?? '');
+  }
+
   /** One plain line for a readable candidate. Only vague titles get a generated summary, once per change. */
-  async function summaryFor(issue: LinearIssue): Promise<string | null> {
+  async function summaryFor(issue: LinearIssue, meta: IssueMeta | null): Promise<string | null> {
     const gate = features.duplicates;
     if (!gate) return null;
-    const own = firstSentence(issue.description?.split('## What happened\n')[1]?.split('\n## ')[0]);
+    const text = issue.description?.split('## What happened\n')[1]?.split('\n## ')[0]?.trim() ?? '';
+    const own = firstSentence(text);
     if (!titleModel) return own;
     if (!isVagueTitle(issue.title)) return null;
     const key = `${issue.id}:${issue.updatedAt ?? ''}`;
     let phrase = summaries.get(key);
     if (phrase === undefined) {
-      phrase = await generatePhrase(titleModel, 'summary', { description: own ? issue.description!.split('## What happened\n')[1]!.split('\n## ')[0]!.trim() : issue.title }, 140);
+      phrase = await generatePhrase(titleModel, 'summary', { description: text || issue.title }, 140);
       summaries.set(key, phrase);
       if (phrase && gate.rewriteVagueTitles && linear) {
         const tier = issue.description?.match(/^\*\*Severity:\*\* (P\d)/m)?.[1];
-        const component = issueComponentId(issue.description);
-        const name = ownership?.components.find((c) => c.id === component)?.name;
+        const name = ownership?.components.find((c) => c.id === meta?.componentId)?.name;
         const title = `${tier ? `[${tier}] ` : ''}${name ? `${name}: ` : ''}${phrase}`.slice(0, 120);
         try {
           await updateTitle(linear, issue.id, title);
@@ -412,7 +432,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       tiers: TIERS,
       areas,
       draft: !!config.openai,
-      features: clientFeatures(features),
+      features: { ...clientFeatures(features), steps: stepLimits },
     };
     return json(body);
   }
@@ -463,8 +483,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
     // Modules that are off accept nothing: their fields are refused, not ignored.
     let evidence: Evidence | null = null;
     if (body.evidence !== undefined) {
-      if (!features.steps) return json({ error: 'steps is not enabled' }, 422);
-      const parsed = parseEvidence(body.evidence, features.steps);
+      if (!stepLimits) return json({ error: 'steps is not enabled' }, 422);
+      const parsed = parseEvidence(body.evidence, stepLimits);
       if (!parsed.ok) return json({ error: parsed.error }, 422);
       evidence = parsed.evidence;
     }
@@ -479,6 +499,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
 
     const url = typeof body.current_url === 'string' ? truncate(body.current_url, 500) : null;
     const route = routeOnly(url);
+    // The router and its reason line see the page with ids (and unknown words) masked.
+    const routerRoute = maskedRoute(route);
     const userAgent = typeof body.user_agent === 'string' ? truncate(body.user_agent, 300) : null;
     const expected = body.expected_behavior?.trim() || null;
     const summary = evidence ? summarizeEvidence(evidence) : null;
@@ -504,10 +526,11 @@ export function createBugApp(config: BugAppConfig): BugApp {
     let issue: { id: string; identifier: string; url: string; assigneeEmail: string | null } | null =
       null;
     let description: string | null = null;
+    let ownerComponentId: string | null = null;
     if (linear && config.linear) {
       const uploaded = await uploadAll(screenshots);
       if (uploaded.failed) errors.push('Linear screenshot upload failed');
-      const owner = await decideOwner(request, route, summary, body.what_happened);
+      const owner = await decideOwner(request, routerRoute, summary, body.what_happened);
 
       // A clear title from the description and a short evidence summary (never the screenshot).
       // Any failure keeps today's title, and nothing here can block the report.
@@ -524,6 +547,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
           : null;
         if (phrase) title = `${labelled}${phrase}`;
       }
+
+      ownerComponentId = owner?.routing.componentId ?? null;
 
       description = buildDescription({
         reporterName: reporter.name,
@@ -557,7 +582,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       routingReason = owner?.routing.reason ?? null;
     } else {
       errors.push('Linear: not configured');
-      const owner = await decideOwner(request, route, summary, body.what_happened);
+      const owner = await decideOwner(request, routerRoute, summary, body.what_happened);
       routingReason = owner?.routing.reason ?? null;
     }
 
@@ -603,28 +628,32 @@ export function createBugApp(config: BugAppConfig): BugApp {
       errors.push('Slack: not configured');
     }
 
-    // 3) Save the Slack thread and reporter reference on the Linear issue, so later events need no database.
-    if (linear && issue && description) {
+    // 3) Save one signed metadata block on the Linear issue: the Slack thread, who filed it and the
+    // component. Later events (webhook, follow-ups, duplicate checks) trust only a block that verifies.
+    if (linear && config.linear && issue && description) {
+      const wantRef = features.followUps || !!features.duplicates;
       const hasThread = !!(config.slack && threadTs);
-      if (hasThread || features.followUps) {
+      if (hasThread || wantRef || ownerComponentId) {
         try {
-          let updated = description;
-          if (config.slack && threadTs) {
-            const reporterSlackId = await slackIdFor(reporter.email);
-            updated = appendThreadMetadata(
-              updated,
-              { channelId: config.slack.channelId, threadTs, reporterSlackId },
-              config.slack.workspaceUrl,
-            );
-          }
-          if (features.followUps) {
-            updated = appendReporterRef(updated, await reporterRef(issue.id, reporter.id));
-          }
+          const reporterSlackId = hasThread ? await slackIdFor(reporter.email) : null;
+          const updated = await appendMeta(
+            description,
+            issue.id,
+            config.linear.apiKey,
+            {
+              thread: config.slack && threadTs
+                ? { channelId: config.slack.channelId, threadTs, reporterSlackId }
+                : null,
+              reporterRef: wantRef ? await reporterRef(issue.id, reporter.id) : null,
+              componentId: ownerComponentId,
+            },
+            config.slack?.workspaceUrl,
+          );
           const saved = await updateDescription(linear, issue.id, updated);
-          if (!saved) errors.push(hasThread ? 'Linear: Slack thread link not saved' : 'Linear: reporter reference not saved');
+          if (!saved) errors.push(hasThread ? 'Linear: Slack thread link not saved' : 'Linear: report reference not saved');
         } catch (err) {
           errors.push(
-            `Linear: ${hasThread ? 'Slack thread link' : 'reporter reference'} not saved (${externalErrorMessage(err)})`,
+            `Linear: ${hasThread ? 'Slack thread link' : 'report reference'} not saved (${externalErrorMessage(err)})`,
           );
         }
       }
@@ -670,13 +699,14 @@ export function createBugApp(config: BugAppConfig): BugApp {
     } catch {
       return json({ error: 'Issue lookup failed' }, 502);
     }
-    if (!target || !isJoinable(target, config.linear.teamId)) {
-      return json({ error: 'That report is closed or unavailable. Send a new report instead.' }, 409);
-    }
-
-    // Joining needs full read access. Redacted candidates are context only. Enforced here, not just in the UI.
-    if ((await readAccess(reporter, target, componentFor(input.route))) !== 'full') {
-      return json({ error: 'You cannot add to that report' }, 403);
+    // One answer for every case that cannot be joined (missing, closed, not an rBug issue, not readable),
+    // so the response never says which identifiers exist or are open.
+    const targetMeta = target ? await metaOf(target) : null;
+    if (
+      !target || !isJoinable(target, config.linear.teamId) ||
+      (await readAccess(reporter, target, componentFor(input.route), targetMeta)) !== 'full'
+    ) {
+      return json({ error: 'You cannot add to that report. Send a new report instead.' }, 403);
     }
 
     const uploaded = await uploadAll(input.screenshots);
@@ -703,7 +733,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
     }
 
     let slackOk = false;
-    const thread = extractThreadMetadata(target.description);
+    const thread = targetMeta?.thread ?? null;
     if (slack && config.slack && thread) {
       const where = input.route ? ` on \`${slackEscape(input.route)}\`` : '';
       slackOk = await sendToThread(
@@ -741,34 +771,72 @@ export function createBugApp(config: BugAppConfig): BugApp {
     const input = parseMatchInput(raw);
     if (!input) return json({ error: 'route and description are required, and nothing else' }, 422);
 
+    // A token bucket per reporter: 6 lookups, one more every 10 seconds. Caps probing.
+    const now = Date.now();
+    const bucket = matchBuckets.get(reporter.id) ?? { tokens: MATCH_BURST, at: now };
+    bucket.tokens = Math.min(MATCH_BURST, bucket.tokens + (now - bucket.at) / MATCH_REFILL_MS);
+    bucket.at = now;
+    if (bucket.tokens < 1) return json({ error: 'Please wait before checking again' }, 429);
+    bucket.tokens -= 1;
+    matchBuckets.set(reporter.id, bucket);
+    if (matchBuckets.size > 1000) {
+      for (const [id, b] of matchBuckets) if (now - b.at > MATCH_BURST * MATCH_REFILL_MS) matchBuckets.delete(id);
+    }
+
     const componentId = componentFor(input.route);
+    const gate = features.duplicates;
     try {
-      const ranked = await findSimilarIssues(linear, {
+      const found = await findCandidates(linear, {
         teamId: config.linear.teamId,
         route: input.route,
         componentId,
         description: input.description,
-        lookbackDays: features.duplicates.lookbackDays,
+        lookbackDays: gate.lookbackDays,
       });
-      const matches: MatchCandidate[] = [];
-      for (const { issue, ...candidate } of ranked) {
-        if (matches.length >= features.duplicates.maxCandidates) break;
-        const access = await readAccess(reporter, issue, componentId);
-        if (!access) continue;
-        const name = ownership?.components.find((c) => c.id === candidate.component)?.name ?? candidate.component;
-        if (access === 'redacted') {
-          matches.push({
-            ...candidate,
-            component: name,
-            url: null,
-            redacted: true,
-            joinable: false,
-            summary: null,
-            title: `Open report in ${name ?? 'this component'}`,
-          });
-        } else {
-          matches.push({ ...candidate, component: name, summary: await summaryFor(issue) });
+      const terms = matchTerms(input.description);
+      const seen = new Set<string>();
+      const readable: Array<{ issue: LinearIssue; meta: IssueMeta | null; score: number; samePage: boolean }> = [];
+      const context: Array<{ issue: LinearIssue; meta: IssueMeta | null }> = [];
+      for (const [issues, samePage, min] of [[found.samePage, true, 1], [found.text, false, 2]] as const) {
+        for (const issue of issues) {
+          if (seen.has(issue.id)) continue;
+          const meta = await metaOf(issue);
+          const access = await readAccess(reporter, issue, componentId, meta);
+          if (!access) continue;
+          if (access === 'full') {
+            // Report text is read, scored and filtered only for issues this reporter may read in full.
+            const score = scoreIssue(issue, terms);
+            if (score < min) continue;
+            seen.add(issue.id);
+            readable.push({ issue, meta, score, samePage });
+          } else if (samePage) {
+            // Redacted issues are listed by component and page alone. Their text plays no part.
+            seen.add(issue.id);
+            context.push({ issue, meta });
+          }
         }
+      }
+      const nameOf = (meta: IssueMeta | null) =>
+        ownership?.components.find((c) => c.id === meta?.componentId)?.name ?? meta?.componentId ?? null;
+      const matches: MatchCandidate[] = [];
+      const full = [
+        ...readable.filter((r) => r.samePage).sort((a, b) => b.score - a.score),
+        ...readable.filter((r) => !r.samePage).sort((a, b) => b.score - a.score),
+      ];
+      for (const r of full.slice(0, gate.maxCandidates)) {
+        matches.push({ ...toCandidate(r.issue, r.samePage), component: nameOf(r.meta), summary: await summaryFor(r.issue, r.meta) });
+      }
+      for (const r of context.slice(0, Math.min(REDACTED_CAP, gate.maxCandidates - matches.length))) {
+        const name = nameOf(r.meta);
+        matches.push({
+          ...toCandidate(r.issue, true),
+          component: name,
+          url: null,
+          redacted: true,
+          joinable: false,
+          summary: null,
+          title: `Open report in ${name ?? 'this component'}`,
+        });
       }
       return json({ matches });
     } catch {
@@ -815,7 +883,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
       return json({ error: 'Issue lookup failed' }, 502);
     }
     // Only the person who filed the report, as identified by the host's sign-in, may add to it.
-    const stored = extractReporterRef(issue?.description);
+    const followMeta = issue ? await metaOf(issue) : null;
+    const stored = followMeta?.reporterRef ?? null;
     const expectedRef = issue ? await reporterRef(issue.id, reporter.id) : '';
     if (!issue || !stored || !constantTimeEqual(stored, expectedRef)) {
       return json({ error: 'Only the original reporter can add details to a report' }, 403);
@@ -838,7 +907,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
     }
 
     let slackOk = false;
-    const thread = extractThreadMetadata(issue.description);
+    const thread = followMeta?.thread ?? null;
     if (slack && thread) {
       slackOk = await sendToThread(
         thread.channelId,
@@ -928,6 +997,11 @@ export function createBugApp(config: BugAppConfig): BugApp {
     if (!Number.isFinite(stamp) || Math.abs(Date.now() - stamp) > MAX_WEBHOOK_AGE_MS) {
       return json({ error: 'Stale webhook' }, 401);
     }
+    // Drop a delivery we already handled. Linear's delivery id when present, else the body's signature.
+    const deliveryId = request.headers.get('linear-delivery') ?? received;
+    const nowMs = Date.now();
+    for (const [id, at] of seenDeliveries) if (nowMs - at > DELIVERY_TTL_MS) seenDeliveries.delete(id);
+    if (seenDeliveries.has(deliveryId)) return json({ ok: true, duplicate: true });
     const before = payload.updatedFrom;
     const stateChanged = !!before?.stateId;
     const assigneeChanged = !!before && Object.hasOwn(before, 'assigneeId');
@@ -947,7 +1021,9 @@ export function createBugApp(config: BugAppConfig): BugApp {
     } catch {
       return json({ error: 'Issue lookup failed' }, 502);
     }
-    const thread = extractThreadMetadata(issue?.description);
+    // Only a signed rBug block names a thread. Anything else in the description is ignored.
+    const hookMeta = issue ? await metaOf(issue) : null;
+    const thread = hookMeta?.thread ?? null;
     if (!issue || !thread) return json({ ok: true, skipped: true });
 
     const link = `<${issue.url}|${slackEscape(issue.identifier)}>`;
@@ -981,6 +1057,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
     } catch {
       return json({ error: 'Slack post failed' }, 502);
     }
+    seenDeliveries.set(deliveryId, nowMs);
+    if (seenDeliveries.size > 5000) seenDeliveries.delete(seenDeliveries.keys().next().value as string);
     return json({ ok: true });
   }
 

@@ -84,10 +84,12 @@ class FakeElement {
 
 class FakeXhr {
   status = 0;
-  private handlers: Array<() => void> = [];
+  private handlers = new Map<string, Array<() => void>>();
   open(_method: string, _url: string | URL) {}
-  send(_body?: unknown) { queueMicrotask(() => this.handlers.forEach((h) => h())); }
-  addEventListener(_t: string, h: () => void) { this.handlers.push(h); }
+  send(_body?: unknown) { queueMicrotask(() => this.fire('loadend')); }
+  abort() { this.fire('abort'); this.fire('loadend'); }
+  addEventListener(type: string, h: () => void) { this.handlers.set(type, [...(this.handlers.get(type) ?? []), h]); }
+  private fire(type: string) { this.handlers.get(type)?.forEach((h) => h()); }
 }
 
 const listeners = new Map<string, Array<(e: unknown) => void>>();
@@ -120,7 +122,10 @@ beforeEach(() => {
   originalSend = FakeXhr.prototype.send;
   loc.pathname = '/concierge';
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('rbug.evidence.install')];
+  vi.unstubAllGlobals();
+});
 
 test('patches fetch and XMLHttpRequest once and restores them on stop', async () => {
   const a = startEvidence();
@@ -201,4 +206,42 @@ test('clear empties the window', () => {
   capture.clear();
   expect(capture.snapshot().events.some((e) => e.type === 'interaction')).toBe(false);
   capture.stop();
+});
+
+test('cancelled requests are not failures, but real network errors still are', async () => {
+  const capture = startEvidence();
+  fakeFetch.mockRejectedValueOnce(Object.assign(new Error('The user aborted a request.'), { name: 'AbortError' }));
+  await window.fetch('/api/concierge/requests').catch(() => undefined);
+  fakeFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await window.fetch('/api/concierge/other').catch(() => undefined);
+  const xhr = new FakeXhr();
+  xhr.open('GET', '/api/items/1');
+  xhr.send();
+  xhr.abort();
+  await Promise.resolve();
+  await Promise.resolve();
+  const requests = capture.snapshot().events.filter((e) => e.type === 'request');
+  expect(requests.map((e) => e.type === 'request' && `${e.endpoint} ${e.status}`)).toEqual(['/api/concierge/other 0']);
+  capture.stop();
+});
+
+test('stop leaves a wrapper that was installed on top of ours alone, and reinstalling does not double wrap', async () => {
+  const first = startEvidence();
+  const ours = (window as unknown as { fetch: typeof fetch }).fetch;
+  const downstream = vi.fn<typeof fetch>((input, init) => ours(input, init));
+  (window as unknown as { fetch: typeof fetch }).fetch = downstream;
+  first.stop();
+  // Someone else's wrapper must survive, and ours must now be a plain pass-through.
+  expect((window as unknown as { fetch: typeof fetch }).fetch).toBe(downstream);
+  await window.fetch('/api/concierge/requests');
+  expect(fakeFetch).toHaveBeenCalledTimes(1);
+
+  const second = startEvidence();
+  expect((window as unknown as { fetch: typeof fetch }).fetch).toBe(downstream);
+  await window.fetch('/api/concierge/requests');
+  const requests = second.snapshot().events.filter((e) => e.type === 'request');
+  expect(requests).toHaveLength(1);
+  second.stop();
+  // Leave the global guard clean for later tests.
+  (window as unknown as { fetch: typeof fetch }).fetch = ours;
 });

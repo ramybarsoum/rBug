@@ -1,4 +1,4 @@
-import { normalizeFrameFile, normalizePath } from '../shared/normalize.js';
+import { normalizeFrameFile, normalizePath, pathWordSet } from '../shared/normalize.js';
 
 export interface EvidenceFrame {
   file: string;
@@ -21,6 +21,8 @@ export interface Evidence {
 export interface EvidenceLimits {
   windowMs: number;
   maxEvents: number;
+  /** Path words allowed in routes and endpoints. Set from the ownership registry; others become ":id". */
+  pathWords?: string[];
 }
 
 export const DEFAULT_EVIDENCE_LIMITS: EvidenceLimits = { windowMs: 60_000, maxEvents: 200 };
@@ -62,6 +64,7 @@ export function parseEvidence(value: unknown, limits: EvidenceLimits = DEFAULT_E
     return BAD(`at most ${limits.maxEvents} events`);
   }
   const windowMs = value.window_ms;
+  const words = pathWordSet(limits.pathWords);
   const events: EvidenceEvent[] = [];
   for (const raw of value.events) {
     if (!isObj(raw) || !int(raw.offset_ms, -windowMs, 0)) return BAD('event offset out of range');
@@ -71,7 +74,7 @@ export function parseEvidence(value: unknown, limits: EvidenceLimits = DEFAULT_E
         if (!exactKeys(raw, ['type', 'offset_ms', 'route']) || !safeText(raw.route) || !raw.route.startsWith('/')) {
           return BAD('navigation event');
         }
-        events.push({ type: 'navigation', offset_ms, route: normalizePath(raw.route) });
+        events.push({ type: 'navigation', offset_ms, route: normalizePath(raw.route, words) });
         break;
       }
       case 'request': {
@@ -84,7 +87,7 @@ export function parseEvidence(value: unknown, limits: EvidenceLimits = DEFAULT_E
           return BAD('request event');
         }
         const endpoint = raw.endpoint.startsWith('/')
-          ? normalizePath(raw.endpoint)
+          ? normalizePath(raw.endpoint, words)
           : /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(raw.endpoint) ? raw.endpoint.toLowerCase() : null;
         if (!endpoint) return BAD('request endpoint');
         events.push({ type: 'request', offset_ms, method: raw.method, endpoint, status: raw.status, duration_ms: raw.duration_ms });

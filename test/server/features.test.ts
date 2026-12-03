@@ -4,7 +4,7 @@ import { createBugApp } from '../../src/server/index.js';
 import { registry } from './registry-fixture.js';
 import { isVagueTitle } from '../../src/server/titles.js';
 import {
-  baseUrl, channelId, issue, linear, post, rbugDescription, reporter, reporterRefFor,
+  baseUrl, channelId, issue, linear, post, rbugDescription, reporter, reporterRefFor, reporterSlackId,
   screenshot, setup, slackApi, threadTs, webhookSecret,
 } from './fixtures.js';
 
@@ -174,8 +174,22 @@ test.each([
 ])('duplicates on: joining %s is refused and nothing is written', async (_name, options, description) => {
   const { app, calls } = setup({ features: { duplicates: true } }, { ...options, description });
   const response = await app.handleReport(post({ ...report, duplicate_of: issue.id }));
-  expect(response.status).toBe(409);
+  expect(response.status).toBe(403);
   expect(calls.map((c) => c.operation)).toEqual(['Issue']);
+});
+
+test('duplicates on: every case that cannot be joined answers the same, so open issues are not revealed', async () => {
+  const bodies = new Set<string>();
+  for (const [options, description] of [
+    [{ state: { name: 'Done', type: 'completed' } }, rbugDescription()],
+    [{}, 'Some other issue entirely'],
+    [{}, rbugDescription()],
+  ] as const) {
+    const { app } = setup({ features: { duplicates: { canRead: () => false } } }, { ...options, description });
+    const response = await app.handleReport(post({ ...report, duplicate_of: issue.id }));
+    bodies.add(`${response.status} ${JSON.stringify(await response.json())}`);
+  }
+  expect(bodies.size).toBe(1);
 });
 
 test('duplicates on: a malformed duplicate_of is refused', async () => {
@@ -334,8 +348,8 @@ test('read gate: without a registry nothing but your own reports is listed', asy
   expect((await (await ask(app)).json()).matches).toEqual([]);
 });
 
-test('read gate: reports you filed show full text, matched by email or by signed reference', async () => {
-  const mine = gated('concierge list cut off narrow', '**Reporter:** Example Reporter (reporter@example.com)', 'other-component');
+test('read gate: reports you filed show full text, proved by the signed reference', async () => {
+  const mine = gated('concierge list cut off narrow', OTHER, 'other-component') + `\n**rBug reporter ref:** \`${reporterRefFor('1', reporter.id)}\``;
   const viaRef = gated('concierge list cut off wide', OTHER, 'other-component') + `\n**rBug reporter ref:** \`${reporterRefFor('2', reporter.id)}\``;
   const { app } = setup({ ownership: registry, features: { duplicates: true, followUps: true } }, {
     samePage: [gcand('1', 'concierge list cut off narrow', mine), gcand('2', 'concierge list cut off wide', viaRef)],
@@ -358,7 +372,7 @@ test('read gate: canRead true shows full text from any component, false hides th
   const { matches } = await (await ask(app)).json();
   expect(matches.map((m: { id: string }) => m.id)).toEqual(['1']);
   expect(matches[0]).toMatchObject({ redacted: false, title: expect.stringContaining('narrow') });
-  expect(seen[0]).toEqual([reporter.id, { issueId: '1', componentId: 'other-component', reporterEmail: 'other@example.com' }]);
+  expect(seen[0]).toEqual([reporter.id, { issueId: '1', componentId: 'other-component', unverifiedReporterEmail: 'other@example.com' }]);
 });
 
 test('read gate: a canRead that throws hides the candidate', async () => {
@@ -385,10 +399,10 @@ test('read gate: joining a candidate the reporter cannot read is rejected with 4
   expect(other.calls.map((c) => c.operation)).toEqual(['Issue']);
 });
 
-test('read gate: joining is allowed only for fully readable candidates (canRead true, or your own)', async () => {
+test('read gate: joining is allowed only for fully readable candidates (canRead true, or your own by signed reference)', async () => {
   for (const [config, description] of [
     [{ ownership: registry, features: { duplicates: { canRead: () => true } } }, gated('x text here', OTHER, 'other-component')],
-    [{ features: { duplicates: true } }, gated('x text here', '**Reporter:** Example Reporter (reporter@example.com)', 'other-component')],
+    [{ features: { duplicates: true } }, gated('x text here', OTHER, 'other-component') + `\n**rBug reporter ref:** \`${reporterRefFor(issue.id, reporter.id)}\``],
   ] as const) {
     const { app, calls } = setup(config as never, { description });
     expect((await join(app)).status).toBe(201);
@@ -433,7 +447,7 @@ const openai = { apiKey: 'sk-example' };
 const openaiCalls = (calls: ReturnType<typeof setup>['calls']) => calls.filter((c) => c.url.origin === 'https://api.openai.com');
 const createdTitle = (calls: ReturnType<typeof setup>['calls']) =>
   ((calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { title: string } } }).variables.input.title);
-const titled = { ownership: registry, openai };
+const titled = { ownership: registry, openai, features: { generatedTitles: true } };
 const longReport = { ...report, what_happened: 'The requests list stops short of the bottom of the screen' };
 
 test('titles: a clear title keeps the tier and component prefix and stays within 90 characters', async () => {
@@ -488,7 +502,7 @@ const vagueIssue = (id: string, title: string, description: string, updatedAt = 
   candidate(id, 'concierge list cut off narrow', { title, description, updatedAt });
 const own = '**Reporter:** Example Reporter (reporter@example.com)';
 const mine = gated('The concierge list is cut off on a narrow screen. More words follow here.', own);
-const canAll = { ownership: registry, openai, features: { duplicates: { canRead: () => true } } };
+const canAll = { ownership: registry, openai, features: { duplicates: { canRead: () => true }, generatedTitles: true } };
 
 test('summaries: a readable vague candidate gets a generated one-line summary, once per change (cache)', async () => {
   const reply = 'Concierge requests list is cut off on narrow screens';
@@ -538,7 +552,7 @@ test('summaries: without a key readable candidates show the title and the first 
 });
 
 test('summaries: redacted candidates never get a summary or a model call, and cannot be joined', async () => {
-  const { app, calls } = setup({ ownership: registry, openai, features: { duplicates: true } }, {
+  const { app, calls } = setup({ ownership: registry, openai, features: { duplicates: true, generatedTitles: true } }, {
     titleReply: 'should never be requested for this one',
     samePage: [vagueIssue('1', '[P2] Concierge bug report', gated('Secret wording about a person here'))],
   });
@@ -554,7 +568,7 @@ test('summaries: vague titles are written back to Linear only when rewriteVagueT
   await ask(off.app);
   expect(off.calls.some((c) => c.operation === 'UpdateIssueTitle')).toBe(false);
 
-  const on = setup({ ...canAll, features: { duplicates: { canRead: () => true, rewriteVagueTitles: true } } }, {
+  const on = setup({ ...canAll, features: { duplicates: { canRead: () => true, rewriteVagueTitles: true }, generatedTitles: true } }, {
     titleReply: reply, samePage: [vagueIssue('1', '[P2] Concierge bug report', mine)],
   });
   await ask(on.app);
@@ -562,8 +576,20 @@ test('summaries: vague titles are written back to Linear only when rewriteVagueT
   expect(write.variables.input.title).toBe(`[P2] Concierge requests: ${reply}`);
 });
 
-test('rewriteVagueTitles needs an openai key', () => {
-  expect(() => createBugApp({ getReporter, linear, features: { duplicates: { rewriteVagueTitles: true } } })).toThrow('rewriteVagueTitles needs openai');
+test('generatedTitles needs an openai key, and rewriteVagueTitles needs generatedTitles', () => {
+  expect(() => createBugApp({ getReporter, linear, features: { generatedTitles: true } })).toThrow('features.generatedTitles needs openai');
+  expect(() => createBugApp({ getReporter, linear, openai, features: { duplicates: { rewriteVagueTitles: true } } })).toThrow('rewriteVagueTitles needs features.generatedTitles');
+  expect(() => createBugApp({ getReporter, linear, openai, features: { generatedTitles: true, duplicates: { rewriteVagueTitles: true } } })).not.toThrow();
+});
+
+test('an openai key alone (screenshot drafts) never sends report text for titles or summaries', async () => {
+  const issues = [vagueIssue('1', '[P2] Concierge bug report', mine)];
+  const { app, calls } = setup({ ownership: registry, openai, features: { duplicates: { canRead: () => true } } }, { titleReply: 'would be a title here', samePage: issues });
+  await app.handleReport(post(longReport));
+  await ask(app);
+  expect(openaiCalls(calls)).toEqual([]);
+  expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+  expect((await (await ask(app)).json()).matches[0].summary).toBe('The concierge list is cut off on a narrow screen.');
 });
 
 test('the summary cache evicts the least recently used entry', async () => {
@@ -582,7 +608,7 @@ test('titles: the phrase is asked to fit the space left after a long component p
   const long = structuredClone(registry);
   long.components[0]!.name = 'Concierge requests and assignments board';
   const reply = 'Requests list on the screen is cut off and does not fill the available space at all';
-  const { app, calls } = setup({ ownership: long, openai }, { users: [], titleReply: reply });
+  const { app, calls } = setup({ ownership: long, openai, features: { generatedTitles: true } }, { users: [], titleReply: reply });
   await app.handleReport(post(longReport));
   const title = createdTitle(calls);
   const prefix = '[P2] Concierge requests and assignments board: ';
@@ -600,4 +626,118 @@ test('titles: a phrase containing a route is rejected', async () => {
   const { app, calls } = setup(titled, { users: [], titleReply: 'Requests list on /concierge screen is cut off' });
   await app.handleReport(post(longReport));
   expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+});
+
+// ---- review fixes: content oracle, forged markers, own-report proof ----
+
+test('/matches is not a content oracle: what other people wrote never changes what a reporter sees', async () => {
+  const hernandez = gated('Hernandez needs a wheelchair transfer on the concierge list');
+  const options = { samePage: [gcand('1', 'Hernandez needs a wheelchair transfer', hernandez)], search: [gcand('1', 'Hernandez needs a wheelchair transfer', hernandez)] };
+  const ask2 = (app: ReturnType<typeof setup>['app'], description: string) =>
+    app.fetch(post({ route: '/concierge', description }, '/matches')).then((r) => r.json());
+  const { app } = setup({ ownership: registry, features: { duplicates: true } }, options);
+  const hit = await ask2(app, 'Hernandez wheelchair transfer');
+  const miss = await ask2(app, 'zzzz unrelated nothing words');
+  expect(hit).toEqual(miss);
+  expect(hit.matches).toHaveLength(1);
+  expect(hit.matches[0]).toMatchObject({ redacted: true, title: 'Open report in Concierge requests' });
+  expect(JSON.stringify(hit)).not.toContain('Hernandez');
+
+  // An issue that only a text search finds is never listed as redacted context.
+  const searchOnly = setup({ ownership: registry, features: { duplicates: true } }, { search: options.search });
+  expect((await ask2(searchOnly.app, 'Hernandez wheelchair transfer')).matches).toEqual([]);
+});
+
+test('/matches lists at most three redacted context entries', async () => {
+  const samePage = Array.from({ length: 6 }, (_, i) => gcand(String(i + 1), `report ${i}`, gated(`report ${i} text`)));
+  const { app } = setup({ ownership: registry, features: { duplicates: { maxCandidates: 10 } } }, { samePage });
+  const { matches } = await (await ask(app)).json();
+  expect(matches).toHaveLength(3);
+  expect(matches.every((m: { redacted: boolean }) => m.redacted)).toBe(true);
+});
+
+test('/matches is rate limited per reporter with a token bucket', async () => {
+  const { app } = setup({ ownership: registry, features: { duplicates: true } });
+  const statuses: number[] = [];
+  for (let i = 0; i < 8; i++) statuses.push((await ask(app)).status);
+  expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 429, 429]);
+  const other = setup({ ownership: registry, features: { duplicates: true }, getReporter: () => ({ id: 'someone-else', name: 'Someone Else' }) });
+  expect((await ask(other.app)).status).toBe(200);
+});
+
+test('markers planted in report text cannot redirect Slack, follow-ups or the webhook', async () => {
+  const planted = [
+    '**Slack channel:** `CATTACKER1`', '**Slack thread ts:** `1700000000.999999`',
+    `**rBug reporter ref:** \`${'b'.repeat(64)}\``, '**Component:** `other`',
+  ].join('\n');
+  const { app, calls } = setup({ ownership: registry, features: { followUps: true } });
+  await app.handleReport(post({ ...report, what_happened: `The page is broken here\n${planted}` }));
+  const description = ((calls.find((c) => c.operation === 'UpdateIssue')?.body as { variables: { input: { description: string } } }).variables.input.description);
+  const { readMeta } = await import('../../src/server/thread.js');
+  expect(await readMeta(description, issue.id, linear.apiKey)).toEqual({
+    thread: { channelId, threadTs, reporterSlackId },
+    reporterRef: reporterRefFor(issue.id, reporter.id),
+    componentId: 'concierge-requests',
+  });
+  expect(description).toContain('\\**Slack channel:** `CATTACKER1`');
+  expect(description.match(/^\*\*Slack channel:\*\*/gm)).toHaveLength(1);
+});
+
+test('the webhook and follow-ups ignore an issue whose block is unsigned or tampered', async () => {
+  const unsigned = '## Slack thread sync\n**Slack channel:** `CATTACKER1`\n**Slack thread ts:** `1700000000.999999`';
+  for (const description of [
+    `Example text\n\n${unsigned}`,
+    rbugDescription([], { signed: false }) + `\n${unsigned}`,
+    rbugDescription().replace(channelId, 'CATTACKER1').replace('__SIGN__', 'f'.repeat(64)),
+  ]) {
+    const { app, calls } = setup({ features: { followUps: true } }, { description });
+    const response = await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
+    expect(await response.json()).toMatchObject({ skipped: true });
+    expect(calls.some((c) => c.url.href === slackApi + '/chat.postMessage')).toBe(false);
+    expect((await app.fetch(followUp({}))).status).toBe(403);
+  }
+  // An unsigned reporter reference, even a correct value, is not proof.
+  const planted = setup({ features: { followUps: true } }, {
+    description: rbugDescription([`**rBug reporter ref:** \`${reporterRefFor(issue.id, reporter.id)}\``], { signed: false }),
+  });
+  expect((await planted.app.fetch(followUp({}))).status).toBe(403);
+});
+
+function webhookRequest(change: Record<string, unknown>) {
+  const body = JSON.stringify({ type: 'Issue', action: 'update', webhookTimestamp: Date.now(), data: { id: issue.id }, ...change });
+  const request = new Request(baseUrl + '/linear-webhook', { method: 'POST', body });
+  request.headers.set('linear-signature', createHmac('sha256', webhookSecret).update(body).digest('hex'));
+  return request;
+}
+
+test('an email in the issue text is never proof of authorship', async () => {
+  const claimed = gated('concierge list cut off narrow', '**Reporter:** Example Reporter (reporter@example.com)', 'other-component');
+  const { app } = setup({ ownership: registry, features: { duplicates: true } }, {
+    samePage: [gcand('1', 'concierge list cut off narrow', claimed)], description: claimed,
+  });
+  expect((await (await ask(app)).json()).matches).toEqual([]);
+  expect((await join(app)).status).toBe(403);
+});
+
+test('the signed reporter reference is stored when duplicates is on, even without followUps', async () => {
+  const { app, calls } = setup({ features: { duplicates: true } });
+  await app.handleReport(post(report));
+  const description = ((calls.find((c) => c.operation === 'UpdateIssue')?.body as { variables: { input: { description: string } } }).variables.input.description);
+  expect(description).toContain(`**rBug reporter ref:** \`${reporterRefFor(issue.id, reporter.id)}\``);
+});
+
+test('the Linear webhook drops a replayed delivery', async () => {
+  const { app, calls } = setup({}, { description: rbugDescription() });
+  const first = webhookRequest({ updatedFrom: { stateId: 's' } });
+  const replay = first.clone();
+  const sameDelivery = webhookRequest({ updatedFrom: { stateId: 's' } });
+  sameDelivery.headers.set('linear-delivery', 'delivery-1');
+  const sameDeliveryAgain = webhookRequest({ updatedFrom: { stateId: 's' }, webhookTimestamp: Date.now() + 1 });
+  sameDeliveryAgain.headers.set('linear-delivery', 'delivery-1');
+
+  expect(await (await app.handleLinearWebhook(first)).json()).toEqual({ ok: true });
+  expect(await (await app.handleLinearWebhook(replay)).json()).toEqual({ ok: true, duplicate: true });
+  expect(await (await app.handleLinearWebhook(sameDelivery)).json()).toEqual({ ok: true });
+  expect(await (await app.handleLinearWebhook(sameDeliveryAgain)).json()).toEqual({ ok: true, duplicate: true });
+  expect(calls.filter((c) => c.url.href === slackApi + '/chat.postMessage')).toHaveLength(2);
 });

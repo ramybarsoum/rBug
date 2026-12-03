@@ -89,13 +89,13 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
           case 'AddComment':
             return Response.json({ data: { commentCreate: { success: true } } });
           case 'SamePageIssues':
-            return Response.json({ data: { issues: { nodes: options.samePage ?? [] } } });
+            return Response.json({ data: { issues: { nodes: ((options.samePage ?? []) as Array<{ id: string; description?: string }>).map(signNode) } } });
           case 'SimilarIssues':
-            return Response.json({ data: { searchIssues: { nodes: options.search ?? [] } } });
+            return Response.json({ data: { searchIssues: { nodes: ((options.search ?? []) as Array<{ id: string; description?: string }>).map(signNode) } } });
           case 'Issue':
             return Response.json({
               data: {
-                issue: {
+                issue: signNode({
                   ...issue,
                   ...(options.assignee !== undefined ? { assignee: options.assignee } : {}),
                   team: { id: linear.teamId },
@@ -103,7 +103,7 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
                   title: 'Example issue',
                   description: options.description ?? 'Example issue description',
                   state: options.state ?? { name: 'In progress', type: 'started' },
-                },
+                }),
               },
             });
         }
@@ -149,8 +149,15 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
   return { app, calls };
 }
 
-/** A description shaped like one rBug writes, with a saved Slack thread. */
-export function rbugDescription(extra: string[] = []): string {
+const SIGN = '__SIGN__';
+
+/**
+ * A description shaped like one rBug writes, with a signed metadata block. The signature is a
+ * placeholder that the fake Linear replaces with the real HMAC for the issue it returns, so a test can
+ * build a description before it knows the issue id.
+ */
+export function rbugDescription(extra: string[] = [], options: { thread?: boolean; signed?: boolean } = {}): string {
+  const { thread = true, signed = true } = options;
   return [
     '**Reporter:** Example Reporter',
     '**Severity:** P2',
@@ -158,13 +165,22 @@ export function rbugDescription(extra: string[] = []): string {
     '## What happened',
     '',
     'The concierge list is cut off on small screens',
-    '',
-    '---',
-    '## Slack thread sync',
-    '**Slack channel:** `' + channelId + '`',
-    '**Slack thread ts:** `' + threadTs + '`',
-    '**Reporter Slack:** `' + reporterSlackId + '`',
-    ...extra,
+    ...(signed
+      ? [
+          '',
+          '---',
+          '## rBug metadata',
+          ...(thread
+            ? [
+                '**Slack channel:** `' + channelId + '`',
+                '**Slack thread ts:** `' + threadTs + '`',
+                '**Reporter Slack:** `' + reporterSlackId + '`',
+              ]
+            : []),
+          ...extra,
+          '**rBug signature:** `' + SIGN + '`',
+        ]
+      : extra),
   ].join('\n');
 }
 
@@ -172,4 +188,24 @@ import { createHmac } from 'node:crypto';
 
 export function reporterRefFor(issueId: string, reporterId: string): string {
   return createHmac('sha256', linear.apiKey).update(`reporter:${issueId}:${reporterId}`).digest('hex');
+}
+
+/** The signature rBug computes for a metadata block, for tests that need a valid or tampered one. */
+export function metaSignature(issueId: string, block: { channel?: string; ts?: string; slack?: string; component?: string; ref?: string }): string {
+  return createHmac('sha256', linear.apiKey)
+    .update(['rbug-meta-v1', issueId, block.channel ?? '', block.ts ?? '', block.slack ?? '', block.component ?? '', block.ref ?? ''].join('|'))
+    .digest('hex');
+}
+
+/** Replaces the placeholder with the signature of the block as written, for the issue id it is returned under. */
+export function signNode<T extends { id: string; description?: string | null }>(node: T): T {
+  if (!node.description?.includes(SIGN)) return node;
+  const at = node.description.lastIndexOf('## rBug metadata');
+  const block = node.description.slice(at);
+  const pick = (label: string) => new RegExp(`^\\*\\*${label}:\\*\\* \`([^\`]+)\``, 'm').exec(block)?.[1];
+  const signature = metaSignature(node.id, {
+    channel: pick('Slack channel'), ts: pick('Slack thread ts'), slack: pick('Reporter Slack'),
+    component: pick('Component'), ref: pick('rBug reporter ref'),
+  });
+  return { ...node, description: node.description.replace(SIGN, signature) };
 }

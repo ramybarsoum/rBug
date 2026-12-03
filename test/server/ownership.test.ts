@@ -140,3 +140,8 @@ test('the user directory returns null when Linear is down and nothing is cached'
   const directory = createUserDirectory({ apiKey: 'k', fetch: async () => Response.json({}, { status: 503 }) });
   expect(await directory.users()).toBeNull();
 });
+
+test('routeWords lists the literal words in route and endpoint globs', async () => {
+  const { routeWords } = await import('../../src/server/ownership.js');
+  expect(routeWords(registry)).toEqual(['api', 'concierge', 'requests']);
+});

@@ -89,7 +89,9 @@ export function routeOwner(
   resolve('sources', best(frameScores));
 
   if (!component) {
-    for (const request of evidence?.failedRequests ?? []) {
+    // The most recent failure is the one the reporter was looking at when they filed the report.
+    let endpointPick: Pick = null;
+    for (const request of [...(evidence?.failedRequests ?? [])].reverse()) {
       const scores = new Map<Component, number>();
       for (const c of registry.components) {
         for (const glob of c.match.endpoints ?? []) {
@@ -97,19 +99,33 @@ export function routeOwner(
         }
       }
       if (scores.size === 0) continue;
-      resolve('endpoint', best(scores));
+      endpointPick = best(scores);
       break;
     }
-  }
 
-  if (!component && route) {
-    const scores = new Map<Component, number>();
-    for (const c of registry.components) {
-      for (const glob of c.match.routes ?? []) {
-        if (globMatch(glob, route)) note(scores, c, specificity(glob));
+    let routePick: Pick = null;
+    if (route) {
+      const scores = new Map<Component, number>();
+      for (const c of registry.components) {
+        for (const glob of c.match.routes ?? []) {
+          if (globMatch(glob, route)) note(scores, c, specificity(glob));
+        }
       }
+      routePick = best(scores);
     }
-    resolve('route', best(scores));
+
+    // A failing endpoint overrides the page only when it agrees with it or refines it, meaning the
+    // endpoint's component also claims this page. An unrelated API (a shared service, say) never moves
+    // a report off the page it was filed on.
+    const endpointComponent = endpointPick && 'component' in endpointPick ? endpointPick.component : null;
+    const claimsRoute = !!endpointComponent && !!route && (endpointComponent.match.routes ?? []).some((g) => globMatch(g, route));
+    if (endpointComponent && (!routePick || claimsRoute || ('component' in routePick && routePick.component === endpointComponent))) {
+      resolve('endpoint', { component: endpointComponent });
+    } else if (routePick) {
+      resolve('route', routePick);
+    } else if (endpointPick) {
+      resolve('endpoint', endpointPick);
+    }
   }
 
   if (!component && report.area) {

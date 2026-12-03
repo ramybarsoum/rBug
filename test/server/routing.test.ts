@@ -81,7 +81,7 @@ test('an unknown route goes to the triage rotation, never to a hardcoded person'
   await app.handleReport(post({ ...report, current_url: 'https://app.example/nowhere?x=1', evidence: evidence({ type: 'navigation', offset_ms: -1, route: '/nowhere' }) }));
   const input = created(calls).variables.input;
   expect(input.assigneeId).toBe('user-t');
-  expect(input.description).toContain('**Reason:** No component matched route /nowhere; needs triage');
+  expect(input.description).toContain('**Reason:** No component matched route /:id; needs triage');
   expect(input.description).toContain('**Component:** none');
 });
 

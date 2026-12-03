@@ -120,3 +120,38 @@ test('free text never changes the decision', () => {
   const b = routeOwner(registry, ev, { text: 'the button is blue' });
   expect(a).toEqual(b);
 });
+
+const shared = (): OwnershipRegistry => {
+  const r = structuredClone(registry);
+  r.components.push({
+    id: 'billing', name: 'Billing', match: { routes: ['/billing/**'], endpoints: ['GET /api/billing/**'] },
+    owners: { frontend: 'web-frontend', backend: 'platform-backend' },
+  });
+  return r;
+};
+
+test('the most recent failed request picks the component, not the oldest', () => {
+  const r = shared();
+  r.components[0]!.match.routes = ['/dashboard/**'];
+  r.components[1]!.match.routes = ['/dashboard/**'];
+  const ev = summary(nav('/dashboard'), request('/api/billing/invoices', 500), request('/api/concierge/requests', 500));
+  expect(routeOwner(r, ev, { text }).componentId).toBe('concierge-requests');
+  const reversed = summary(nav('/dashboard'), request('/api/concierge/requests', 500), request('/api/billing/invoices', 500));
+  expect(routeOwner(r, reversed, { text }).componentId).toBe('billing');
+});
+
+test('a failing endpoint of another component does not move the report off the page it was filed on', () => {
+  const ev = summary(nav('/concierge'), request('/api/billing/invoices', 500));
+  const decision = routeOwner(shared(), ev, { text });
+  expect(decision.componentId).toBe('concierge-requests');
+  expect(decision.signals[0]).toBe('component:route');
+});
+
+test('an endpoint breaks a tie between components that both claim the page', () => {
+  const r = shared();
+  r.components[1]!.match.routes = ['/concierge/**'];
+  const ev = summary(nav('/concierge'), request('/api/billing/invoices', 500));
+  const decision = routeOwner(r, ev, { text });
+  expect(decision.componentId).toBe('billing');
+  expect(decision.signals[0]).toBe('component:endpoint');
+});

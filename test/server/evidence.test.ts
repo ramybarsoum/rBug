@@ -142,3 +142,17 @@ test('enforces the same limits as the client', () => {
   const parsed = parseEvidence({ ...evidence(), window_ms: 90_000 }, { windowMs: 120_000, maxEvents: 200 });
   expect(parsed.ok).toBe(true);
 });
+
+test('the server masks identifiers of any shape and, with path words, unknown words, even if the client did not', () => {
+  const sent = evidence(
+    { type: 'navigation', offset_ms: -5, route: '/p/MRN00123456' },
+    { type: 'request', offset_ms: -4, method: 'GET', endpoint: '/api/patients/john-smith/V1StGXR8_Z5jdHi6B-myT', status: 200, duration_ms: 1 },
+    { type: 'request', offset_ms: -3, method: 'GET', endpoint: '/files/123.pdf', status: 200, duration_ms: 1 },
+  );
+  const loose = parseEvidence(sent);
+  expect(loose.ok && loose.evidence.events.map((e) => e.type === 'navigation' ? e.route : e.type === 'request' ? e.endpoint : '')).toEqual([
+    '/p/:id', '/api/patients/john-smith/:id', '/files/:id',
+  ]);
+  const strict = parseEvidence(sent, { windowMs: 60_000, maxEvents: 200, pathWords: ['api', 'patients', 'p', 'files'] });
+  expect(strict.ok && strict.evidence.events.map((e) => e.type === 'request' ? e.endpoint : '')).toEqual(['', '/api/patients/:id/:id', '/files/:id']);
+});

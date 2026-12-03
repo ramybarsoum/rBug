@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { normalizeEndpoint } from '../../src/client/evidence.js';
 import {
-  hashMessage, normalizeFrameFile, normalizePath, normalizeRoute, parseFrames,
+  hashMessage, normalizeFrameFile, normalizePath, normalizeRoute, parseFrames, pathWordSet,
 } from '../../src/shared/normalize.js';
 
 const origin = 'https://app.example';
@@ -82,4 +82,31 @@ test('message hashes ignore digits and never contain the message', () => {
   expect(hashMessage('Failed at row 12')).toBe(hashMessage('Failed at row 987'));
   expect(hashMessage('one')).not.toBe(hashMessage('two'));
   expect(hashMessage('secret text')).toMatch(/^[a-f0-9]{16}$/);
+});
+
+test.each([
+  ['/api/patients/V1StGXR8_Z5jdHi6B-myT/notes', '/api/patients/:id/notes'],
+  ['/p/MRN00123456', '/p/:id'],
+  ['/orders/order-98765', '/orders/:id'],
+  ['/files/123.pdf', '/files/:id'],
+  ['/x/AB12CD34', '/x/:id'],
+  ['/api/v2/items', '/api/v2/items'],
+  ['/some_snake_case/Item_7', '/:id/:id'],
+  ['/downloads/report.final', '/downloads/:id'],
+])('masks id-shaped segments without a registry: %s', (path, expected) => {
+  expect(normalizePath(path)).toBe(expected);
+});
+
+test('with a registry, a path word that is not on the allowlist is masked, so slugs and names never survive', () => {
+  const words = pathWordSet(['api', 'patients', 'notes', 'concierge', 'requests']);
+  expect(normalizePath('/api/patients/john-smith/notes', words)).toBe('/api/patients/:id/notes');
+  expect(normalizePath('/concierge/Requests', words)).toBe('/concierge/Requests');
+  expect(normalizePath('/billing/jane-doe', words)).toBe('/:id/:id');
+  expect(normalizeEndpoint('GET', '/api/patients/john-smith/notes?x=1', 'https://app.example', words))
+    .toEqual({ method: 'GET', endpoint: '/api/patients/:id/notes' });
+  expect(normalizeRoute('/concierge/ada-lovelace', 'https://app.example', words)).toBe('/concierge/:id');
+});
+
+test('stack frame file paths keep dots and underscores', () => {
+  expect(normalizeFrameFile('https://app.example/src/features/concierge/List_view.tsx')).toBe('src/features/concierge/List_view.tsx');
 });

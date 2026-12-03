@@ -24,15 +24,13 @@ export interface MatchCandidate {
   redacted: boolean;
 }
 
-/** A ranked candidate with its issue, so the caller can apply the read gate before anything is returned. */
-export type RankedCandidate = MatchCandidate & { issue: LinearIssue };
-
-export function issueComponentId(description: string | null | undefined): string | null {
-  return description?.match(/^\*\*Component:\*\* `([^`]+)`/m)?.[1] ?? null;
-}
-
+/**
+ * The reporter email in the issue header. Anyone with Linear access can edit it, so it is only ever a hint
+ * and never proof of who filed a report.
+ */
 export function issueReporterEmail(description: string | null | undefined): string | null {
-  return description?.match(/^\*\*Reporter:\*\* .*\(([^()\s]+@[^()\s]+)\)\s*$/m)?.[1] ?? null;
+  const head = description?.split('\n## What happened')[0];
+  return head?.match(/^\*\*Reporter:\*\* .*\(([^()\s]+@[^()\s]+)\)\s*$/m)?.[1] ?? null;
 }
 
 /** Strict: only the route and the description are accepted. No screenshots, no evidence, no free fields. */
@@ -94,14 +92,19 @@ export interface FindOptions {
   now?: () => number;
 }
 
+export interface Candidates {
+  /** Open issues on the same page or component. Found by metadata only, never by report text. */
+  samePage: LinearIssue[];
+  /** Linear text-search hits for the probe. Only ever used for issues the reporter can read in full. */
+  text: LinearIssue[];
+}
+
 /**
- * Open rBug issues in the destination that look like the new report.
- * Same page or component first, then text matches from Linear search. Needs two shared words either way
- * for text, one for same page.
+ * Open rBug issues in the destination. Nothing here ranks or filters by what other people wrote:
+ * the caller decides what each reporter may see, and scores text only for issues they can read.
  */
-export async function findSimilarIssues(ctx: LinearCtx, o: FindOptions): Promise<RankedCandidate[]> {
+export async function findCandidates(ctx: LinearCtx, o: FindOptions): Promise<Candidates> {
   const terms = matchTerms(o.description);
-  if (terms.length === 0) return [];
   const since = new Date((o.now ?? Date.now)() - o.lookbackDays * 86_400_000).toISOString();
   const base = {
     team: { id: { eq: o.teamId } },
@@ -132,38 +135,30 @@ export async function findSimilarIssues(ctx: LinearCtx, o: FindOptions): Promise
       : Promise.resolve({ searchIssues: { nodes: [] } }),
   ]);
   if (same.status === 'rejected' && text.status === 'rejected') throw new Error('Linear matching failed');
+  const open = (issues: LinearIssue[]) => issues.filter((i) => isJoinable(i, o.teamId));
+  return {
+    samePage: same.status === 'fulfilled' ? open(same.value.issues.nodes) : [],
+    text: text.status === 'fulfilled' ? open(text.value.searchIssues.nodes) : [],
+  };
+}
 
-  const score = (issue: LinearIssue) => {
-    const have = new Set(matchTerms(`${issue.title} ${whatHappened(issue)}`));
-    return terms.filter((t) => have.has(t)).length;
+/** Shared words between the probe and an issue the reporter may read. */
+export function scoreIssue(issue: LinearIssue, terms: string[]): number {
+  const have = new Set(matchTerms(`${issue.title} ${whatHappened(issue)}`));
+  return terms.filter((t) => have.has(t)).length;
+}
+
+export function toCandidate(issue: LinearIssue, samePage: boolean): MatchCandidate {
+  return {
+    id: issue.id,
+    identifier: issue.identifier,
+    title: issue.title,
+    url: issue.url,
+    state: issue.state.name,
+    same_page: samePage,
+    component: null,
+    redacted: false,
+    summary: null,
+    joinable: true,
   };
-  const seen = new Set<string>();
-  const out: RankedCandidate[] = [];
-  const add = (issues: LinearIssue[], samePageGroup: boolean, min: number) => {
-    const ranked = issues
-      .filter((i) => isJoinable(i, o.teamId))
-      .map((issue) => ({ issue, score: score(issue) }))
-      .filter((x) => x.score >= min)
-      .sort((a, b) => b.score - a.score);
-    for (const { issue } of ranked) {
-      if (seen.has(issue.id)) continue;
-      seen.add(issue.id);
-      out.push({
-        id: issue.id,
-        identifier: issue.identifier,
-        title: issue.title,
-        url: issue.url,
-        state: issue.state.name,
-        same_page: samePageGroup,
-        component: issueComponentId(issue.description),
-        redacted: false,
-        summary: null,
-        joinable: true,
-        issue,
-      });
-    }
-  };
-  if (same.status === 'fulfilled') add(same.value.issues.nodes, true, 1);
-  if (text.status === 'fulfilled') add(text.value.searchIssues.nodes, false, 2);
-  return out;
 }

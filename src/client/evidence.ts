@@ -1,6 +1,6 @@
 import type { Evidence, EvidenceEvent } from '../server/evidence.js';
 import {
-  hashMessage, normalizeEndpoint, normalizeFrameFile, normalizeRoute, parseFrames,
+  hashMessage, normalizeEndpoint, normalizeFrameFile, normalizeRoute, parseFrames, pathWordSet,
 } from '../shared/normalize.js';
 
 export { normalizeEndpoint, normalizePath } from '../shared/normalize.js';
@@ -107,29 +107,47 @@ export function createCollector(options: CollectorOptions = {}) {
   };
 }
 
-// ---- Browser instrumentation: fetch and XMLHttpRequest are patched once and restored on the last stop. ----
+// ---- Browser instrumentation: fetch and XMLHttpRequest are patched once, on one shared guard. ----
 
 type RequestListener = (method: string, url: string, status: number, durationMs: number) => void;
 
-const listeners = new Set<RequestListener>();
-let restore: (() => void) | null = null;
+interface Install {
+  listeners: Set<RequestListener>;
+  /** Undoes our patches if nothing else wrapped them since. Null while another wrapper sits on top. */
+  restore: (() => void) | null;
+  patched: boolean;
+}
+
+const GUARD = Symbol.for('rbug.evidence.install');
 const XHR_INFO = Symbol('rbug-xhr');
 
-function install() {
-  if (restore) return;
+function state(): Install {
+  const root = globalThis as unknown as Record<symbol, Install | undefined>;
+  return (root[GUARD] ??= { listeners: new Set(), restore: null, patched: false });
+}
+
+function isAbort(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError';
+}
+
+function install(st: Install) {
+  if (st.patched) return;
   const win = window as Window & typeof globalThis;
   const originalFetch = win.fetch;
+  // With no listeners the wrapper is a plain pass-through, so it is harmless if another library wrapped it.
   const patchedFetch: typeof fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+    if (st.listeners.size === 0) return originalFetch.call(this, input, init);
     const started = performance.now();
     const isRequest = typeof Request !== 'undefined' && input instanceof Request;
     const method = init?.method ?? (isRequest ? input.method : 'GET');
     const url = isRequest ? input.url : String(input);
     const report = (status: number) => {
       const elapsed = performance.now() - started;
-      for (const l of listeners) l(method, url, status, elapsed);
+      for (const l of st.listeners) l(method, url, status, elapsed);
     };
     const result = originalFetch.call(this, input, init);
-    result.then((res) => report(res.status), () => report(0));
+    // A cancelled request is not a failure. Status 0 is kept for real network errors only.
+    result.then((res) => report(res.status), (error) => { if (!isAbort(error)) report(0); });
     return result;
   };
   win.fetch = patchedFetch;
@@ -137,35 +155,46 @@ function install() {
   const proto = XMLHttpRequest.prototype;
   const originalOpen = proto.open;
   const originalSend = proto.send;
-  proto.open = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
+  const patchedOpen = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
     (this as unknown as Record<symbol, unknown>)[XHR_INFO] = { method, url: String(url) };
     return (originalOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
   } as typeof proto.open;
-  proto.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
+  const patchedSend = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
     const info = (this as unknown as Record<symbol, { method: string; url: string } | undefined>)[XHR_INFO];
-    if (info) {
+    if (info && st.listeners.size > 0) {
       const started = performance.now();
+      let aborted = false;
+      this.addEventListener('abort', () => { aborted = true; }, { once: true });
       this.addEventListener('loadend', () => {
+        if (aborted) return;
         const elapsed = performance.now() - started;
-        for (const l of listeners) l(info.method, info.url, this.status, elapsed);
+        for (const l of st.listeners) l(info.method, info.url, this.status, elapsed);
       }, { once: true });
     }
     return originalSend.call(this, body);
   };
-  restore = () => {
-    if (win.fetch === patchedFetch) win.fetch = originalFetch;
+  proto.open = patchedOpen;
+  proto.send = patchedSend;
+  st.patched = true;
+  st.restore = () => {
+    // Only undo what is still ours. If a later wrapper (error tracking, analytics) sits on top, restoring
+    // would remove it, so leave the chain alone. Our wrappers stay installed and inert, and are reused.
+    if (win.fetch !== patchedFetch || proto.open !== patchedOpen || proto.send !== patchedSend) return;
+    win.fetch = originalFetch;
     proto.open = originalOpen;
     proto.send = originalSend;
-    restore = null;
+    st.patched = false;
+    st.restore = null;
   };
 }
 
 function subscribe(listener: RequestListener): () => void {
-  listeners.add(listener);
-  install();
+  const st = state();
+  st.listeners.add(listener);
+  install(st);
   return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) restore?.();
+    st.listeners.delete(listener);
+    if (st.listeners.size === 0) st.restore?.();
   };
 }
 
@@ -180,6 +209,8 @@ export interface EvidenceCapture {
 export interface StartEvidenceOptions extends CollectorOptions {
   /** Path of the rBug endpoint, for example /api/bug-report. Requests to it are not recorded. */
   ignorePath?: string;
+  /** Path words allowed in routes and endpoints, from GET /config. Other words become ":id". */
+  pathWords?: string[];
 }
 
 const WIDGET = '[data-rbug-slot],[data-rbug-overlay],[data-rbug-trigger]';
@@ -189,19 +220,36 @@ const OPENING_MS = 1_500;
 export function startEvidence(options: StartEvidenceOptions = {}): EvidenceCapture {
   const collector = createCollector(options);
   const origin = location.origin;
-  const ignore = options.ignorePath ? normalizeRoute(options.ignorePath, origin) : null;
+  const words = pathWordSet(options.pathWords);
+  const ignore = (() => {
+    try {
+      return options.ignorePath ? new URL(options.ignorePath, origin).pathname.replace(/\/+$/, '') : null;
+    } catch {
+      return null;
+    }
+  })();
+  // rBug's own requests are recognized on the raw path, before ids and unknown words are masked.
+  const isOwn = (url: string) => {
+    if (!ignore) return false;
+    try {
+      const parsed = new URL(url, origin);
+      return parsed.origin === origin && (parsed.pathname === ignore || parsed.pathname.startsWith(`${ignore}/`));
+    } catch {
+      return false;
+    }
+  };
   const recent: Array<{ at: number; target: Element | null; token: InteractionToken }> = [];
 
   const syncRoute = () => {
-    const route = normalizeRoute(location.pathname, origin);
+    const route = normalizeRoute(location.pathname, origin, words);
     if (route) collector.navigation(route);
   };
   syncRoute();
 
   const unsubscribe = subscribe((method, url, status, ms) => {
-    const request = normalizeEndpoint(method, url, origin);
+    if (isOwn(url)) return;
+    const request = normalizeEndpoint(method, url, origin, words);
     if (!request) return;
-    if (ignore && request.endpoint.startsWith('/') && (request.endpoint === ignore || request.endpoint.startsWith(`${ignore}/`))) return;
     syncRoute();
     collector.request(request.method, request.endpoint, status, ms);
   });

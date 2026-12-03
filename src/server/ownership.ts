@@ -284,3 +284,23 @@ export function resolveRole(
   }
   return { role: registry.triage.role, via: 'unresolved', assigneeId: null };
 }
+
+/**
+ * The literal words in the registry's route and endpoint globs. Evidence paths may only keep these words,
+ * so a name or other slug in a URL never leaves the browser or reaches an issue.
+ */
+export function routeWords(registry: OwnershipRegistry): string[] {
+  const words = new Set<string>();
+  const add = (glob: string) => {
+    for (const segment of glob.split('/')) {
+      for (const piece of segment.split(/[*?]/)) {
+        if (/^[a-z]+(?:-[a-z]+)*$/i.test(piece)) words.add(piece.toLowerCase());
+      }
+    }
+  };
+  for (const c of registry.components) {
+    for (const g of c.match.routes ?? []) add(g);
+    for (const g of c.match.endpoints ?? []) add(g.trim().replace(/^\S+\s+/, ''));
+  }
+  return [...words].sort();
+}
