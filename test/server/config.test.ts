@@ -50,3 +50,10 @@ test('returns 405 on a GET to the base path', async () => {
   expect((await app.fetch(new Request(baseUrl))).status).toBe(405);
   expect(calls).toEqual([]);
 });
+
+test('RBUG_FEATURES turns modules on by name and rejects unknown names', () => {
+  const config = configFromEnv({ ...env, RBUG_FEATURES: 'steps, duplicates ,followUps' });
+  expect(config.features).toEqual({ steps: true, duplicates: true, followUps: true });
+  expect(configFromEnv(env).features).toBeUndefined();
+  expect(() => configFromEnv({ ...env, RBUG_FEATURES: 'steps,pillars' })).toThrow('unknown feature "pillars"');
+});
