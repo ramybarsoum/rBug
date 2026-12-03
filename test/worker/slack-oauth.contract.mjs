@@ -17,7 +17,7 @@ function setup() {
   const fetcher = async (url, options) => {
     requests.push({ url, options });
     return Response.json({ ok: true, access_token: 'xoxb-fixture-bot-token', token_type: 'bot',
-      scope: 'chat:write,files:write,users:read.email,users:read,channels:read,groups:read' });
+      scope: 'chat:write,files:write,reactions:write,users:read.email,users:read,channels:read,groups:read,channels:history,groups:history' });
   };
   const installer = createSlackInstaller(config, { fetcher, now: () => now });
   const call = (path, options) => installer.fetch(new Request(origin + path, options));
@@ -28,7 +28,7 @@ function setup() {
     assert.equal(redirect.origin, 'https://slack.com');
     assert.equal(redirect.searchParams.get('redirect_uri'), origin + '/slack/callback');
     const scopes = redirect.searchParams.get('scope').split(',');
-    assert.deepEqual(new Set(scopes), new Set(['chat:write', 'files:write', 'users:read.email', 'users:read', 'channels:read', 'groups:read']));
+    assert.deepEqual(new Set(scopes), new Set(['chat:write', 'files:write', 'reactions:write', 'users:read.email', 'users:read', 'channels:read', 'groups:read', 'channels:history', 'groups:history']));
     const cookie = started.headers.get('set-cookie');
     assert.match(cookie, /Secure; HttpOnly; SameSite=Lax/);
     const state = redirect.searchParams.get('state');

@@ -4,7 +4,7 @@ import { constantTimeEqual, hmacHex } from './util.js';
 /**
  * Everything rBug needs to find its way back from a Linear issue is stored in one trailing block of the
  * issue description: the Slack thread, a proof of who filed the report, and the component. The block is
- * signed with an HMAC keyed by the Linear API key and the issue id, and only a block with a valid
+ * signed with an HMAC keyed by the signing secret and the issue id, and only a block with a valid
  * signature is ever used. Text a reporter writes, or a description someone edits, cannot redirect posts.
  */
 export interface ThreadRef {

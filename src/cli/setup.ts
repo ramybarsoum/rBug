@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { initNext, nextRoutePath } from './init.js';
@@ -103,6 +104,10 @@ async function setup(ask: Ask, nextRoute: string | undefined, officialSlack: boo
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     creating = true;
+  }
+  // rBug needs a dedicated signing secret. Keep an existing one: replacing it would invalidate every issue.
+  if (!/^(?:RBUG|BUG_APP)_SIGNING_SECRET=\S/m.test(existing)) {
+    values.RBUG_SIGNING_SECRET = randomBytes(32).toString('hex');
   }
   writeFileSync(path, upsertEnv(existing, values), creating ? { flag: 'wx', mode: 0o600 } : undefined);
   console.log(`Saved server settings to ${path}. Keep this file out of Git.`);

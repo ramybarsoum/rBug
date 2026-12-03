@@ -22,6 +22,28 @@ export const issue = {
 };
 export const linear = { apiKey: 'lin-api-example', teamId: 'team-example', labelId: 'label-example', webhookSecret };
 export const draftDescription = 'The page shows a red error banner.';
+/** The dedicated signing secret every fixture app uses unless a test overrides or removes it. */
+export const signingSecret = 'test-signing-secret-example-0123456789abcdef';
+
+/** The Slack report message and its reactions, as the fake Slack stores them. Share one between apps. */
+export interface SlackStore {
+  message: { ts: string; text: string; blocks: unknown[] };
+  reactions: Set<string>;
+}
+
+export function slackStore(): SlackStore {
+  return {
+    message: {
+      ts: threadTs,
+      text: 'P2 bug report submitted',
+      blocks: [
+        { type: 'header', block_id: 'h1', text: { type: 'plain_text', text: 'P2 bug report' } },
+        { type: 'section', block_id: 'm1', text: { type: 'mrkdwn', text: '*Reporter:* Example Reporter' } },
+      ],
+    },
+    reactions: new Set(),
+  };
+}
 
 export function post(body: unknown, suffix = '') {
   return new Request(baseUrl + suffix, { method: 'POST', body: JSON.stringify(body) });
@@ -48,10 +70,15 @@ interface ServiceOptions {
   assignee?: { email: string | null; name?: string } | null;
   /** Reply to title and summary requests: text, or 'fail' for a provider error. */
   titleReply?: string | 'fail';
+  /** The stored Slack report message and reactions. A fresh one per setup unless shared. */
+  slack?: SlackStore;
+  /** Slack error codes to answer per method, for example { 'chat.update': 'cant_update_message' }. */
+  slackErrors?: Record<string, string>;
 }
 
 export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOptions = {}) {
   const calls: Call[] = [];
+  const store = options.slack ?? slackStore();
   const fakeFetch: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
@@ -115,6 +142,26 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
         return options.rejectDestinations
           ? Response.json({ ok: false, error: 'channel_not_found' })
           : Response.json({ ok: true, ts: threadTs });
+      case slackApi + '/conversations.history': {
+        if (options.slackErrors?.['conversations.history']) return Response.json({ ok: false, error: options.slackErrors['conversations.history'] });
+        const ts = url.searchParams.get('latest');
+        return Response.json({ ok: true, messages: ts === store.message.ts ? [structuredClone(store.message)] : [] });
+      }
+      case slackApi + '/chat.update': {
+        if (options.slackErrors?.['chat.update']) return Response.json({ ok: false, error: options.slackErrors['chat.update'] });
+        if (body.ts !== store.message.ts) return Response.json({ ok: false, error: 'message_not_found' });
+        store.message = { ts: body.ts, text: body.text, blocks: body.blocks ?? [] };
+        return Response.json({ ok: true });
+      }
+      case slackApi + '/reactions.add':
+        if (options.slackErrors?.['reactions.add']) return Response.json({ ok: false, error: options.slackErrors['reactions.add'] });
+        if (store.reactions.has(body.name)) return Response.json({ ok: false, error: 'already_reacted' });
+        store.reactions.add(body.name);
+        return Response.json({ ok: true });
+      case slackApi + '/reactions.remove':
+        if (!store.reactions.has(body.name)) return Response.json({ ok: false, error: 'no_reaction' });
+        store.reactions.delete(body.name);
+        return Response.json({ ok: true });
       case slackApi + '/users.lookupByEmail': {
         const email = url.searchParams.get('email');
         if (email === issue.assignee.email) return Response.json({ ok: true, user: { id: 'U123ABC' } });
@@ -143,10 +190,11 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
     slack: { botToken: 'xoxb-example', channelId },
     fetch: fakeFetch,
     logger: { warn() {}, error() {} },
+    signingSecret,
     ...config,
   });
 
-  return { app, calls };
+  return { app, calls, store };
 }
 
 const SIGN = '__SIGN__';
@@ -187,12 +235,12 @@ export function rbugDescription(extra: string[] = [], options: { thread?: boolea
 import { createHmac } from 'node:crypto';
 
 export function reporterRefFor(issueId: string, reporterId: string): string {
-  return createHmac('sha256', linear.apiKey).update(`reporter:${issueId}:${reporterId}`).digest('hex');
+  return createHmac('sha256', signingSecret).update(`reporter:${issueId}:${reporterId}`).digest('hex');
 }
 
 /** The signature rBug computes for a metadata block, for tests that need a valid or tampered one. */
 export function metaSignature(issueId: string, block: { channel?: string; ts?: string; slack?: string; component?: string; ref?: string; account?: string }): string {
-  return createHmac('sha256', linear.apiKey)
+  return createHmac('sha256', signingSecret)
     .update(['rbug-meta-v1', issueId, block.channel ?? '', block.ts ?? '', block.slack ?? '', block.component ?? '', block.ref ?? '', ...(block.account ? [`acct:${block.account}`] : [])].join('|'))
     .digest('hex');
 }

@@ -5,7 +5,7 @@ import { registry } from './registry-fixture.js';
 import { isVagueTitle } from '../../src/server/titles.js';
 import {
   accountBlock, baseUrl, channelId, issue, linear, post, rbugDescription, reporter, reporterRefFor, reporterSlackId,
-  screenshot, setup, slackApi, threadTs, webhookSecret,
+  screenshot, setup, signingSecret, slackApi, threadTs, webhookSecret,
 } from './fixtures.js';
 
 const report = { tier: 'P2', what_happened: 'The concierge list is cut off on small screens', current_url: 'https://app.example/concierge' };
@@ -270,40 +270,57 @@ function webhook(change: Record<string, unknown>) {
   request.headers.set('linear-signature', createHmac('sha256', webhookSecret).update(body).digest('hex'));
   return request;
 }
-const threadMessage = (calls: ReturnType<typeof setup>['calls']) =>
-  JSON.stringify((calls.find((c) => c.url.href === slackApi + '/chat.postMessage')?.body as { blocks: unknown[] }).blocks);
+const statusLine = (calls: ReturnType<typeof setup>['calls']) => {
+  const update = calls.find((c) => c.url.href === slackApi + '/chat.update')?.body as { blocks: Array<{ block_id?: string; text?: { text: string } }> };
+  return update.blocks.find((b) => b.block_id === 'rbug_status')?.text?.text ?? '';
+};
+const posts = (calls: ReturnType<typeof setup>['calls']) => calls.filter((c) => c.url.href === slackApi + '/chat.postMessage');
 
-test('linearSync: closed, reopened and plain status messages', async () => {
+test('linearSync: completed, canceled and open states rewrite the status line and set the reaction', async () => {
   const closed = setup({}, { description: rbugDescription(), state: { name: 'Canceled', type: 'canceled' } });
   await closed.app.handleLinearWebhook(webhook({ updatedFrom: { stateId: 's' } }));
-  expect(threadMessage(closed.calls)).toContain('Closed:');
+  expect(statusLine(closed.calls)).toContain('*Closed:*');
+  expect([...closed.store.reactions]).toEqual(['no_entry_sign']);
 
-  const reopened = setup({}, { description: rbugDescription(), state: { name: 'Todo', type: 'unstarted' } });
-  await reopened.app.handleLinearWebhook(webhook({ updatedFrom: { stateId: 's', completedAt: '2026-01-01T00:00:00Z' } }));
-  expect(threadMessage(reopened.calls)).toContain('Reopened:');
+  const fixed = setup({}, { description: rbugDescription(), state: { name: 'Done', type: 'completed' } });
+  await fixed.app.handleLinearWebhook(webhook({ updatedFrom: { stateId: 's' } }));
+  expect(statusLine(fixed.calls)).toContain('*Fixed:*');
+  expect([...fixed.store.reactions]).toEqual(['white_check_mark']);
 
-  const plain = setup({}, { description: rbugDescription(), state: { name: 'Todo', type: 'unstarted' } });
-  await plain.app.handleLinearWebhook(webhook({ updatedFrom: { stateId: 's', completedAt: null } }));
-  expect(threadMessage(plain.calls)).toContain('Status update:');
+  const open = setup({}, { description: rbugDescription(), state: { name: 'Todo', type: 'unstarted' } });
+  await open.app.handleLinearWebhook(webhook({ updatedFrom: { stateId: 's', completedAt: '2026-01-01T00:00:00Z' } }));
+  expect(statusLine(open.calls)).toContain('*Status:*');
+  expect([...open.store.reactions]).toEqual([]);
+  for (const run of [closed, fixed, open]) expect(posts(run.calls)).toEqual([]);
 });
 
-test('linearSync: an assignee change is posted with a Slack mention', async () => {
+test('linearSync: the canceled reaction is configurable and validated', async () => {
+  const { app, store } = setup({ features: { linearSync: { canceledReaction: 'x' } } }, { description: rbugDescription(), state: { name: 'Canceled', type: 'canceled' } });
+  await app.handleLinearWebhook(webhook({ updatedFrom: { stateId: 's' } }));
+  expect([...store.reactions]).toEqual(['x']);
+  for (const bad of ['', 'Not An Emoji', 'white_check_mark', ':x:']) {
+    expect(() => createBugApp({ getReporter, linear, slack, features: { linearSync: { canceledReaction: bad } } })).toThrow('canceledReaction');
+  }
+});
+
+test('linearSync: an assignee change shows the current assignee with a Slack mention', async () => {
   const { app, calls } = setup({}, { description: rbugDescription() });
   const response = await app.handleLinearWebhook(webhook({ updatedFrom: { assigneeId: 'old-user' } }));
   expect(response.status).toBe(200);
-  expect(calls.map((c) => c.operation ?? c.url.pathname)).toEqual(['Issue', '/api/users.lookupByEmail', '/api/chat.postMessage']);
-  expect(threadMessage(calls)).toContain('Assignee changed:');
-  expect(threadMessage(calls)).toContain('assigned to <@U123ABC>');
+  expect(calls.map((c) => c.operation ?? c.url.pathname)).toEqual([
+    'Issue', '/api/users.lookupByEmail', '/api/conversations.history', '/api/chat.update', '/api/reactions.remove', '/api/reactions.remove',
+  ]);
+  expect(statusLine(calls)).toContain('Assignee: <@U123ABC>');
 });
 
-test('linearSync: unassigning is posted, and a person without a Slack account is named', async () => {
+test('linearSync: unassigned is shown, and a person without a Slack account is named', async () => {
   const gone = setup({}, { description: rbugDescription(), assignee: null });
   await gone.app.handleLinearWebhook(webhook({ updatedFrom: { assigneeId: 'old-user' } }));
-  expect(threadMessage(gone.calls)).toContain('is now unassigned');
+  expect(statusLine(gone.calls)).toContain('Assignee: unassigned');
 
   const named = setup({}, { description: rbugDescription(), assignee: { email: 'nobody@example.com', name: 'Example Dev' } });
   await named.app.handleLinearWebhook(webhook({ updatedFrom: { assigneeId: 'old-user' } }));
-  expect(threadMessage(named.calls)).toContain('assigned to *Example Dev*');
+  expect(statusLine(named.calls)).toContain('Assignee: *Example Dev*');
 });
 
 test('linearSync: other field changes are ignored', async () => {
@@ -674,7 +691,7 @@ test('markers planted in report text cannot redirect Slack, follow-ups or the we
   await app.handleReport(post({ ...report, what_happened: `The page is broken here\n${planted}` }));
   const description = ((calls.find((c) => c.operation === 'UpdateIssue')?.body as { variables: { input: { description: string } } }).variables.input.description);
   const { readMeta } = await import('../../src/server/thread.js');
-  expect(await readMeta(description, issue.id, linear.apiKey)).toEqual({
+  expect(await readMeta(description, issue.id, signingSecret)).toEqual({
     thread: { channelId, threadTs, reporterSlackId },
     reporterRef: reporterRefFor(issue.id, reporter.id),
     componentId: 'concierge-requests',
@@ -693,7 +710,7 @@ test('the webhook and follow-ups ignore an issue whose block is unsigned or tamp
     const { app, calls } = setup({ features: { followUps: true } }, { description });
     const response = await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
     expect(await response.json()).toMatchObject({ skipped: true });
-    expect(calls.some((c) => c.url.href === slackApi + '/chat.postMessage')).toBe(false);
+    expect(calls.some((c) => c.url.href.startsWith(slackApi))).toBe(false);
     expect((await app.fetch(followUp({}))).status).toBe(403);
   }
   // An unsigned reporter reference, even a correct value, is not proof.
@@ -726,7 +743,7 @@ test('the signed reporter reference is stored when duplicates is on, even withou
   expect(description).toContain(`**rBug reporter ref:** \`${reporterRefFor(issue.id, reporter.id)}\``);
 });
 
-test('the Linear webhook drops a replayed delivery, even with a fresh or missing delivery header', async () => {
+test('the Linear webhook short-circuits a replayed delivery, even with a fresh or missing delivery header', async () => {
   const { app, calls } = setup({}, { description: rbugDescription() });
   const first = webhookRequest({ updatedFrom: { stateId: 's' } });
   const replay = first.clone();
@@ -737,9 +754,23 @@ test('the Linear webhook drops a replayed delivery, even with a fresh or missing
   expect(await (await app.handleLinearWebhook(first)).json()).toEqual({ ok: true });
   expect(await (await app.handleLinearWebhook(replay)).json()).toEqual({ ok: true, duplicate: true });
   expect(await (await app.handleLinearWebhook(withFreshHeader)).json()).toEqual({ ok: true, duplicate: true });
-  // A genuinely different delivery is still handled.
+  // A genuinely different delivery is still handled, and writes the same status line.
   expect(await (await app.handleLinearWebhook(another)).json()).toEqual({ ok: true });
-  expect(calls.filter((c) => c.url.href === slackApi + '/chat.postMessage')).toHaveLength(2);
+  const updates = calls.filter((c) => c.url.href === slackApi + '/chat.update');
+  expect(updates).toHaveLength(2);
+  expect(JSON.stringify(updates[1]!.body)).toBe(JSON.stringify(updates[0]!.body));
+  expect(calls.filter((c) => c.url.href === slackApi + '/chat.postMessage')).toHaveLength(0);
+});
+
+test('a delivery whose Slack update fails is released, so Linear\'s retry is handled', async () => {
+  const options = { description: rbugDescription(), slackErrors: { 'chat.update': 'ratelimited' } as Record<string, string> };
+  const { app, calls } = setup({}, options);
+  const first = webhookRequest({ updatedFrom: { stateId: 's' } });
+  const retry = first.clone();
+  expect((await app.handleLinearWebhook(first)).status).toBe(502);
+  options.slackErrors = {};
+  expect(await (await app.handleLinearWebhook(retry)).json()).toEqual({ ok: true });
+  expect(calls.filter((c) => c.url.href === slackApi + '/chat.update')).toHaveLength(2);
 });
 
 // ---- second review: ids, signing secret, masking vs globs, enumeration, abort reasons ----
@@ -777,13 +808,10 @@ const signedWith = (secret: string, id = issue.id) => {
   ].join('\n');
 };
 
-test('signingSecret signs new blocks, is required to be at least 32 bytes, and warns when absent', async () => {
+test('signingSecret signs new blocks and is required to be at least 32 bytes; the Linear key never signs', async () => {
   expect(() => createBugApp({ getReporter, linear, signingSecret: 'short' })).toThrow('at least 32 bytes');
   const warnings: string[] = [];
   const logger = { warn: (e: string) => warnings.push(e), error() {} };
-  setup({ logger });
-  expect(warnings).toContain('signing_secret_missing');
-  warnings.length = 0;
   const { app, calls } = setup({ logger, signingSecret: SECRET, features: { followUps: true } });
   expect(warnings).not.toContain('signing_secret_missing');
   await app.handleReport(post(report));
@@ -791,6 +819,28 @@ test('signingSecret signs new blocks, is required to be at least 32 bytes, and w
   const { readMeta } = await import('../../src/server/thread.js');
   expect(await readMeta(written, issue.id, SECRET)).not.toBeNull();
   expect(await readMeta(written, issue.id, linear.apiKey)).toBeNull();
+});
+
+test('without signingSecret every signing route answers 503 before any vendor call, with one fixed warning', async () => {
+  const warnings: Array<[string, unknown]> = [];
+  const logger = { warn: (e: string, d?: unknown) => warnings.push([e, d]), error() {} };
+  const { app, calls } = setup(
+    { logger, signingSecret: undefined, ownership: registry, features: { duplicates: true, followUps: true } },
+    { description: rbugDescription() },
+  );
+  expect(warnings.filter(([e]) => e === 'signing_secret_missing')).toHaveLength(1);
+  expect(JSON.stringify(warnings)).not.toContain(linear.apiKey);
+  const responses = [
+    await app.handleReport(post(report)),
+    await app.handleReport(post({ ...report, duplicate_of: issue.id })),
+    await app.fetch(followUp({})),
+    await app.fetch(post({ route: '/concierge', description: 'The list is cut off' }, '/matches')),
+    await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } })),
+  ];
+  expect(responses.map((r) => r.status)).toEqual([503, 503, 503, 503, 503]);
+  expect(calls).toEqual([]);
+  // Config and drafts neither sign nor verify, so they still answer.
+  expect((await app.fetch(new Request(baseUrl + '/config'))).status).toBe(200);
 });
 
 test('rotation: previousSigningSecrets verify old issues but never sign, and an unlisted secret is refused', async () => {
@@ -862,7 +912,7 @@ test('/config sends the allowlist the widget needs, and routes it from the regis
 
 function failingLookup(response: Response) {
   return createBugApp({
-    getReporter, linear, slack, features: { duplicates: { canRead: () => true }, followUps: true },
+    getReporter, linear, slack, signingSecret, features: { duplicates: { canRead: () => true }, followUps: true },
     fetch: async () => response.clone(),
     logger: { warn() {}, error() {} },
   });
@@ -942,11 +992,11 @@ test('accounts: a report is stamped with the reporter account in the signed bloc
   await app.handleReport(post(report));
   const description = ((calls.find((c) => c.operation === 'UpdateIssue')?.body as { variables: { input: { description: string } } }).variables.input.description);
   const { readMeta } = await import('../../src/server/thread.js');
-  expect((await readMeta(description, issue.id, linear.apiKey))?.accountId).toBe('org_acme');
+  expect((await readMeta(description, issue.id, signingSecret))?.accountId).toBe('org_acme');
   expect(description).not.toContain('org_acme');
   const forged = description.replace(/\*\*Account:\*\* `[^`]+`/, accountBlock('org_other'));
   expect(forged).not.toBe(description);
-  expect(await readMeta(forged, issue.id, linear.apiKey)).toBeNull();
+  expect(await readMeta(forged, issue.id, signingSecret)).toBeNull();
 });
 
 test('accounts: the same account reads full text and can join, with no per-person gate', async () => {
@@ -1021,7 +1071,10 @@ test('accounts: ids with any characters round-trip through the signed block', as
 const legacyBlock = (channel = channelId, ts = threadTs) =>
   `Old report text\n\n---\n## Slack thread sync\n**Slack channel:** \`${channel}\`\n**Slack thread ts:** \`${ts}\``;
 const sync = (extra: Record<string, unknown> = {}) => ({ features: { linearSync: { legacyThread: legacySlackThread } }, ...extra });
-const hookThread = (calls: ReturnType<typeof setup>['calls']) => calls.find((c) => c.url.href === slackApi + '/chat.postMessage')?.body as { channel: string; thread_ts: string } | undefined;
+const hookThread = (calls: ReturnType<typeof setup>['calls']) => {
+  const body = calls.find((c) => c.url.href === slackApi + '/chat.update')?.body as { channel: string; ts: string } | undefined;
+  return body && { channel: body.channel, thread_ts: body.ts };
+};
 
 test('legacy thread: an issue without a signed block still syncs to its thread', async () => {
   const { app, calls } = setup(sync(), { description: legacyBlock() });

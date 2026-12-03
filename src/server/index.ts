@@ -52,11 +52,15 @@ import {
   type TitleModel,
 } from './titles.js';
 import {
-  isSlackUserId,
+  addReaction,
+  getMessage,
   lookupUserByEmail,
   postReport,
   postThreadReply,
+  removeReaction,
+  updateMessage,
   uploadToThread,
+  withStatus,
   type SlackCtx,
 } from './slack.js';
 import { appendMeta, MAX_ACCOUNT_ID, readMeta, type IssueMeta } from './thread.js';
@@ -96,6 +100,7 @@ const MATCH_REFILL_MS = 10_000;
 const REDACTED_CAP = 3;
 const DELIVERY_TTL_MS = 15 * 60 * 1000;
 const SLACK_STEP_LINES = 8;
+const DONE_REACTION = 'white_check_mark';
 
 /** What the browser sends to POST <base>. */
 export interface BugReportBody {
@@ -214,15 +219,17 @@ export function createBugApp(config: BugAppConfig): BugApp {
   if (config.signingSecret !== undefined && new TextEncoder().encode(config.signingSecret).length < 32) {
     throw new Error('rbug: signingSecret must be at least 32 bytes. Generate one with: openssl rand -hex 32');
   }
-  // Signs the metadata block and reporter reference. The Linear key is only a fallback: rotating it would
-  // invalidate every issue. Older secrets verify but never sign.
-  const signingKey = config.signingSecret ?? config.linear?.apiKey ?? '';
-  const verifyKeys = [signingKey, ...(config.previousSigningSecrets ?? [])];
-  if (config.linear && !config.signingSecret) {
+  // Signs the metadata block and reporter reference. There is no fallback: without a dedicated secret,
+  // every route that signs or verifies answers 503 before any vendor call. Older secrets verify but never sign.
+  const canSign = !!config.signingSecret;
+  const signingKey = config.signingSecret ?? '';
+  const verifyKeys = canSign ? [signingKey, ...(config.previousSigningSecrets ?? [])] : [];
+  if (!canSign) {
     log.warn('signing_secret_missing', {
-      message: 'rbug signs issue metadata with the Linear API key. Set signingSecret (RBUG_SIGNING_SECRET) so the key can be rotated.',
+      message: 'rbug: signingSecret (RBUG_SIGNING_SECRET) is not set. Reports, joins, follow-ups, matches and the Linear webhook answer 503 until it is.',
     });
   }
+  const signingUnavailable = () => json({ error: 'Bug reporting is not configured' }, 503);
   const linear: LinearCtx | null = config.linear
     ? { apiKey: config.linear.apiKey, fetch: doFetch }
     : null;
@@ -485,6 +492,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
   }
 
   async function handleReport(request: Request): Promise<Response> {
+    if (!canSign) return signingUnavailable();
     if (!originAllowed(request)) return json({ error: 'Invalid origin' }, 403);
     const reporter = await reporterFor(request);
     if (!reporter) return json({ error: 'Unauthorized' }, 401);
@@ -725,6 +733,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
   }
 
   function reporterRef(issueId: string, reporterId: string): Promise<string> {
+    if (!canSign) throw new Error('rbug: signingSecret is not set');
     return hmacHex(signingKey, `reporter:${issueId}:${reporterId}`);
   }
 
@@ -749,6 +758,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
     errors: string[];
   }): Promise<Response> {
     const { reporter, body, errors } = input;
+    if (!canSign) return signingUnavailable();
     if (!linear || !config.linear) return json({ error: 'Linear is not configured' }, 503);
     let target;
     try {
@@ -818,6 +828,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
 
   async function handleMatches(request: Request): Promise<Response> {
     if (!features.duplicates || !linear || !config.linear) return json({ error: 'Not found' }, 404);
+    if (!canSign) return signingUnavailable();
     if (!originAllowed(request)) return json({ error: 'Invalid origin' }, 403);
     const reporter = await reporterFor(request);
     if (!reporter) return json({ error: 'Unauthorized' }, 401);
@@ -906,6 +917,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
 
   async function handleFollowUp(request: Request): Promise<Response> {
     if (!features.followUps || !linear || !config.linear) return json({ error: 'Not found' }, 404);
+    if (!canSign) return signingUnavailable();
     if (!originAllowed(request)) return json({ error: 'Invalid origin' }, 403);
     const reporter = await reporterFor(request);
     if (!reporter) return json({ error: 'Unauthorized' }, 401);
@@ -1023,11 +1035,34 @@ export function createBugApp(config: BugAppConfig): BugApp {
     return json({ description });
   }
 
+  /** The status line for the report's Slack message, from the issue's current state in Linear only. */
+  async function renderStatus(issue: LinearIssue): Promise<{ mrkdwn: string; plain: string }> {
+    const link = `<${issue.url}|${slackEscape(issue.identifier)}>`;
+    const type = issue.state.type;
+    const label = type === 'completed' ? 'Fixed' : type === 'canceled' ? 'Closed' : 'Status';
+    let who: string;
+    let plainWho: string;
+    if (!issue.assignee) {
+      who = 'unassigned';
+      plainWho = 'unassigned';
+    } else {
+      const slackId = await slackIdFor(issue.assignee.email);
+      const name = issue.assignee.name ?? issue.assignee.email ?? 'someone';
+      who = slackId ? `<@${slackId}>` : `*${slackEscape(name)}*`;
+      plainWho = name;
+    }
+    return {
+      mrkdwn: `*${label}:* ${link} is *${slackEscape(issue.state.name)}* · Assignee: ${who}`,
+      plain: `${label}: ${issue.identifier} is ${issue.state.name} · Assignee: ${plainWho}`,
+    };
+  }
+
   async function handleLinearWebhook(request: Request): Promise<Response> {
     const secret = config.linear?.webhookSecret;
     if (!features.linearSync || !secret || !linear || !slack) {
       return json({ error: 'Webhook not configured' }, 503);
     }
+    if (!canSign) return signingUnavailable();
 
     const raw = await request.text();
     const received = (request.headers.get('linear-signature') ?? '').replace(/^sha256=/i, '');
@@ -1040,12 +1075,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       type?: string;
       webhookTimestamp?: number | string;
       data?: { id?: string };
-      updatedFrom?: {
-        stateId?: string;
-        assigneeId?: string | null;
-        completedAt?: string | null;
-        canceledAt?: string | null;
-      };
+      updatedFrom?: { stateId?: string; assigneeId?: string | null };
     };
     try {
       payload = JSON.parse(raw);
@@ -1056,15 +1086,6 @@ export function createBugApp(config: BugAppConfig): BugApp {
     if (!Number.isFinite(stamp) || Math.abs(Date.now() - stamp) > MAX_WEBHOOK_AGE_MS) {
       return json({ error: 'Stale webhook' }, 401);
     }
-    // Drop a delivery we already handled. Linear's delivery id when present, else the body's signature.
-    // Keyed on the body's signature, which the sender cannot vary without the secret. Linear's delivery
-    // header is unsigned, so it is only an extra key and never the only one.
-    const deliveryKeys = [`sig:${received}`];
-    const header = request.headers.get('linear-delivery');
-    if (header) deliveryKeys.push(`delivery:${header}`);
-    const nowMs = Date.now();
-    for (const [id, at] of seenDeliveries) if (nowMs - at > DELIVERY_TTL_MS) seenDeliveries.delete(id);
-    if (deliveryKeys.some((k) => seenDeliveries.has(k))) return json({ ok: true, duplicate: true });
     const before = payload.updatedFrom;
     const stateChanged = !!before?.stateId;
     const assigneeChanged = !!before && Object.hasOwn(before, 'assigneeId');
@@ -1077,19 +1098,36 @@ export function createBugApp(config: BugAppConfig): BugApp {
       return json({ ok: true, ignored: true });
     }
 
-    // Read the issue from Linear rather than trusting the payload's copy.
+    // A local short-circuit only. Correctness does not depend on it: the Slack side is convergent, so a
+    // repeat, a concurrent delivery or a delivery to another process renders the same current state and
+    // writes the same bytes. Recorded before any vendor call, and released when the update fails so
+    // Linear's retry is not dropped.
+    const deliveryKeys = [`sig:${received}`];
+    const header = request.headers.get('linear-delivery');
+    if (header) deliveryKeys.push(`delivery:${header}`);
+    const nowMs = Date.now();
+    for (const [id, at] of seenDeliveries) if (nowMs - at > DELIVERY_TTL_MS) seenDeliveries.delete(id);
+    if (deliveryKeys.some((k) => seenDeliveries.has(k))) return json({ ok: true, duplicate: true });
+    for (const k of deliveryKeys) seenDeliveries.set(k, nowMs);
+    while (seenDeliveries.size > 5000) seenDeliveries.delete(seenDeliveries.keys().next().value as string);
+    const release = (response: Response) => {
+      for (const k of deliveryKeys) seenDeliveries.delete(k);
+      return response;
+    };
+
+    // The event's own state is ignored. One read of the issue from Linear decides what is shown.
     let issue;
     try {
       issue = await getIssue(linear, payload.data.id);
     } catch {
-      return json({ error: 'Issue lookup failed' }, 502);
+      return release(json({ error: 'Issue lookup failed' }, 502));
     }
-    // Only a signed rBug block names a thread. Anything else in the description is ignored.
+    // Only a signed rBug block names the report message. Anything else in the description is ignored.
     const hookMeta = issue ? await metaOf(issue, 'webhook') : null;
     let thread = hookMeta?.thread ?? null;
     // Issues filed before the signed block: the host may supply a parser, for status sync only. Never when
-    // a block exists (valid or not), and only for a thread in the configured channel, so an edited
-    // description cannot send posts to another channel.
+    // a block exists (valid or not), and only for a message in the configured channel, so an edited
+    // description cannot send updates to another channel.
     if (!thread && !hookMeta && issue && features.legacyThread && config.slack
         && !issue.description?.includes('## rBug metadata')) {
       try {
@@ -1103,39 +1141,34 @@ export function createBugApp(config: BugAppConfig): BugApp {
     }
     if (!issue || !thread) return json({ ok: true, skipped: true });
 
-    const link = `<${issue.url}|${slackEscape(issue.identifier)}>`;
-    const stateName = slackEscape(issue.state.name);
-    let text: string;
-    let mrkdwn: string;
-    if (stateChanged) {
-      const done = issue.state.type === 'completed';
-      const closed = issue.state.type === 'canceled';
-      const reopened = !done && !closed && !!(before?.completedAt || before?.canceledAt);
-      const mention = done && isSlackUserId(thread.reporterSlackId) ? `<@${thread.reporterSlackId}> ` : '';
-      text = `${issue.identifier} is now ${issue.state.name}`;
-      mrkdwn = done
-        ? `${mention}Fixed: ${link} is now *${stateName}*.`
-        : closed
-          ? `Closed: ${link} is now *${stateName}*.`
-          : reopened
-            ? `Reopened: ${link} is now *${stateName}*.`
-            : `Status update: ${link} is now *${stateName}*.`;
-    } else {
-      const slackId = await slackIdFor(issue.assignee?.email);
-      const who = !issue.assignee
-        ? 'unassigned'
-        : slackId ? `assigned to <@${slackId}>` : `assigned to *${slackEscape(issue.assignee.name ?? issue.assignee.email ?? 'someone')}*`;
-      text = `${issue.identifier} is ${issue.assignee ? 'now assigned' : 'now unassigned'}`;
-      mrkdwn = `Assignee changed: ${link} is now ${who}.`;
-    }
+    const { channelId, threadTs: ts } = thread;
+    const status = await renderStatus(issue);
     try {
-      const posted = await postThreadReply(slack, thread.channelId, thread.threadTs, text, mrkdwn);
-      if (!posted) return json({ error: 'Slack post failed' }, 502);
+      const stored = await getMessage(slack, channelId, ts);
+      if (!stored.ok) {
+        log.error('slack_status_failed', { step: 'read', code: stored.error });
+        return release(json({ error: 'Slack update failed' }, 502));
+      }
+      const updated = await updateMessage(slack, channelId, ts, withStatus(stored.value, status.mrkdwn, status.plain));
+      if (!updated.ok) {
+        log.error('slack_status_failed', { step: 'update', code: updated.error });
+        return release(json({ error: 'Slack update failed' }, 502));
+      }
+
+      const type = issue.state.type;
+      const want = type === 'completed' ? DONE_REACTION : type === 'canceled' ? features.canceledReaction : null;
+      for (const name of [DONE_REACTION, features.canceledReaction]) {
+        const result = name === want
+          ? await addReaction(slack, channelId, ts, name)
+          : await removeReaction(slack, channelId, ts, name);
+        if (!result.ok) {
+          log.error('slack_status_failed', { step: name === want ? 'react' : 'unreact', code: result.error });
+          return release(json({ error: 'Slack update failed' }, 502));
+        }
+      }
     } catch {
-      return json({ error: 'Slack post failed' }, 502);
+      return release(json({ error: 'Slack update failed' }, 502));
     }
-    for (const k of deliveryKeys) seenDeliveries.set(k, nowMs);
-    if (seenDeliveries.size > 5000) seenDeliveries.delete(seenDeliveries.keys().next().value as string);
     return json({ ok: true });
   }
 

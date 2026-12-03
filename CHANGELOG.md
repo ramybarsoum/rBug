@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.4
+
+Breaking for hosts that run without a signing secret, and for the Slack app's scopes.
+
+- `signingSecret` is required. The fallback to the Linear API key is gone. Without a dedicated secret, the report, join (`duplicate_of`), follow-up, matches and Linear webhook routes answer 503 before any call to Linear or Slack, and `createBugApp` logs one fixed warning code, `signing_secret_missing`. `/config` and `/draft` still answer. If you ran without a secret, put your Linear API key in `previousSigningSecrets` when you set one, so existing issues keep verifying. `npx rbug setup` now writes a random `RBUG_SIGNING_SECRET` when the env file has none, and never replaces an existing one.
+- Status sync is convergent and idempotent, with no shared store. A verified webhook ignores the state in the event, reads the issue's current state from Linear with one GraphQL read, and rewrites only rBug's status line (block `rbug_status`, or a `rBug status:` text line on a message without blocks) on the original Slack report with `chat.update`. The same state always gives byte-identical output. Completed adds `white_check_mark`, canceled adds `features.linearSync.canceledReaction` (default `no_entry_sign`), and a state that moved back removes the stale reaction. `already_reacted` and `no_reaction` count as success. Concurrent deliveries, deliveries to different processes and out-of-order deliveries all end at Linear's current state.
+- Status sync no longer posts a thread reply per change, and no longer mentions the reporter when an issue is fixed. The reaction is the signal.
+- The in-memory delivery list is only a shortcut. It is recorded before any vendor call and released when the Slack update fails, so Linear's retry still runs. A Slack failure answers 502.
+- New Slack scopes for status sync: `reactions:write`, `channels:history` and `groups:history` (rBug reads the report message so it can rewrite only its own line). They are in the README manifest and the hosted installer. Reinstall the app to grant them.
+
 ## 0.5.3
 
 - Account-scoped duplicates. `Reporter` has an optional `accountId`. It is stored in the signed `## rBug metadata` block, so it cannot be edited in. A reporter with an account sees and joins only reports from the same account, in full. Other accounts' reports, and reports with no account, are never listed (not even redacted), and joining one returns the same uniform 403. `canRead` receives `accountId` and can only narrow. Reporters without an `accountId` behave as before. Blocks written before this version still verify.

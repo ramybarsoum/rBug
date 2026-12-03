@@ -8,7 +8,7 @@ const setupInstructions = `<h2>Connect your app</h2>
 npx rbug setup --slack-oauth</code></pre>
 <p><a href="${repository}#run-onboarding">Read the install guide</a></p>`;
 const cookieName = '__Host-rbug-slack-state';
-const scopes = ['chat:write', 'files:write', 'users:read.email', 'users:read', 'channels:read', 'groups:read'];
+const scopes = ['chat:write', 'files:write', 'reactions:write', 'users:read.email', 'users:read', 'channels:read', 'groups:read', 'channels:history', 'groups:history'];
 const hex64 = /^[a-f0-9]{64}$/;
 const encoded = /^[A-Za-z0-9_-]{1,4096}$/;
 const botToken = /^xoxb-[A-Za-z0-9-]+$/;
