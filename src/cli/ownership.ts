@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { globMatch, normalizeRoute } from '../server/glob.js';
-import { loadOwnership, OwnershipError } from '../server/ownership.js';
+import { endpointMatch, globMatch, normalizeRoute } from '../server/glob.js';
+import { loadOwnership, OwnershipError, routeWords } from '../server/ownership.js';
+import { normalizePath, pathWordSet } from '../shared/normalize.js';
 
 export interface OwnershipCheck {
   ok: boolean;
@@ -25,6 +26,24 @@ export function checkOwnership(registryText: string, routesText?: string): Owner
 
   const noRoutes = registry.components.filter((c) => !c.match.routes?.length);
   for (const c of noRoutes) lines.push(`warning: component "${c.id}" has no route matcher`);
+
+  // Evidence paths are masked before they are matched. Warn about a glob that its own masked sample
+  // would miss, for example a wildcard segment with a digit ("b1*"), which is always masked.
+  const words = pathWordSet(routeWords(registry));
+  const sample = (glob: string) => glob.replace(/\*+/g, 'x').replace(/\?/g, 'x');
+  for (const c of registry.components) {
+    for (const glob of c.match.routes ?? []) {
+      if (!globMatch(glob, normalizePath(sample(glob), words))) {
+        lines.push(`warning: component "${c.id}" route ${glob} can never match after id masking`);
+      }
+    }
+    for (const glob of c.match.endpoints ?? []) {
+      const [method, path] = /^\S+\s/.test(glob) ? [glob.split(/\s/)[0]!, glob.replace(/^\S+\s+/, '')] : ['GET', glob];
+      if (!endpointMatch(glob, `${method} ${normalizePath(sample(path), words)}`)) {
+        lines.push(`warning: component "${c.id}" endpoint ${glob} can never match after id masking`);
+      }
+    }
+  }
 
   if (routesText !== undefined) {
     const routes = routesText.split(/\r?\n/).map((r) => r.trim()).filter((r) => r && !r.startsWith('#'));

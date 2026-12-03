@@ -3,6 +3,7 @@ import { draftFromScreenshot, isBoundedPng } from './draft.js';
 import {
   findCandidates,
   isJoinable,
+  isRBugIssue,
   issueReporterEmail,
   matchTerms,
   parseMatchInput,
@@ -20,6 +21,7 @@ import {
 import { clientFeatures, resolveFeatures, type ClientFeatures } from './features.js';
 import { normalizeRoute as maskRoute, pathWordSet } from '../shared/normalize.js';
 import {
+  LinearError,
   addComment,
   buildAlsoReported,
   buildDescription,
@@ -208,6 +210,18 @@ export function createBugApp(config: BugAppConfig): BugApp {
   const doFetch: typeof fetch = config.fetch ?? ((input, init) => fetch(input, init));
   const log = config.logger ?? consoleLogger;
   const appName = config.appName ?? 'a web app';
+  if (config.signingSecret !== undefined && new TextEncoder().encode(config.signingSecret).length < 32) {
+    throw new Error('rbug: signingSecret must be at least 32 bytes. Generate one with: openssl rand -hex 32');
+  }
+  // Signs the metadata block and reporter reference. The Linear key is only a fallback: rotating it would
+  // invalidate every issue. Older secrets verify but never sign.
+  const signingKey = config.signingSecret ?? config.linear?.apiKey ?? '';
+  const verifyKeys = [signingKey, ...(config.previousSigningSecrets ?? [])];
+  if (config.linear && !config.signingSecret) {
+    log.warn('signing_secret_missing', {
+      message: 'rbug signs issue metadata with the Linear API key. Set signingSecret (RBUG_SIGNING_SECRET) so the key can be rotated.',
+    });
+  }
   const linear: LinearCtx | null = config.linear
     ? { apiKey: config.linear.apiKey, fetch: doFetch }
     : null;
@@ -376,7 +390,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
   ): Promise<'full' | 'redacted' | null> {
     const gate = features.duplicates;
     if (!gate) return null;
-    const own = !!meta?.reporterRef && constantTimeEqual(meta.reporterRef, await reporterRef(issue.id, reporter.id));
+    const own = await isReporterRef(meta?.reporterRef, issue.id, reporter.id);
     if (own) return 'full';
     const componentId = meta?.componentId ?? null;
     if (gate.canRead) {
@@ -395,8 +409,16 @@ export function createBugApp(config: BugAppConfig): BugApp {
   }
 
   /** The signed metadata of an issue, or null when it has none that verifies. */
-  function metaOf(issue: Pick<LinearIssue, 'id' | 'description'>): Promise<IssueMeta | null> {
-    return readMeta(issue.description, issue.id, config.linear?.apiKey ?? '');
+  async function metaOf(
+    issue: Pick<LinearIssue, 'id' | 'description'> & { identifier?: string },
+    where?: string,
+  ): Promise<IssueMeta | null> {
+    const meta = await readMeta(issue.description, issue.id, verifyKeys);
+    // An rBug-looking issue with no valid block usually means a changed signing secret or a tampered edit.
+    if (!meta && where && isRBugIssue(issue.description)) {
+      log.warn('meta_invalid', { where, issue: issue.identifier ?? issue.id });
+    }
+    return meta;
   }
 
   /** One plain line for a readable candidate. Only vague titles get a generated summary, once per change. */
@@ -639,7 +661,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
           const updated = await appendMeta(
             description,
             issue.id,
-            config.linear.apiKey,
+            signingKey,
             {
               thread: config.slack && threadTs
                 ? { channelId: config.slack.channelId, threadTs, reporterSlackId }
@@ -677,7 +699,16 @@ export function createBugApp(config: BugAppConfig): BugApp {
   }
 
   function reporterRef(issueId: string, reporterId: string): Promise<string> {
-    return hmacHex(config.linear?.apiKey ?? '', `reporter:${issueId}:${reporterId}`);
+    return hmacHex(signingKey, `reporter:${issueId}:${reporterId}`);
+  }
+
+  /** True when a stored reference proves this reporter filed the issue, under the current or a previous secret. */
+  async function isReporterRef(stored: string | null | undefined, issueId: string, reporterId: string): Promise<boolean> {
+    if (!stored) return false;
+    for (const key of verifyKeys) {
+      if (constantTimeEqual(stored, await hmacHex(key, `reporter:${issueId}:${reporterId}`))) return true;
+    }
+    return false;
   }
 
   /** "Same problem": comment on the existing issue and post "Also reported:" in its thread. No new issue. */
@@ -696,12 +727,15 @@ export function createBugApp(config: BugAppConfig): BugApp {
     let target;
     try {
       target = await getIssue(linear, input.issueId);
-    } catch {
-      return json({ error: 'Issue lookup failed' }, 502);
+    } catch (err) {
+      // "Not found" and "invalid id" answer like any other issue that cannot be joined. Only a real
+      // Linear outage is a 502.
+      if (err instanceof LinearError && err.notFound) target = null;
+      else return json({ error: 'Issue lookup failed' }, 502);
     }
     // One answer for every case that cannot be joined (missing, closed, not an rBug issue, not readable),
     // so the response never says which identifiers exist or are open.
-    const targetMeta = target ? await metaOf(target) : null;
+    const targetMeta = target ? await metaOf(target, 'join') : null;
     if (
       !target || !isJoinable(target, config.linear.teamId) ||
       (await readAccess(reporter, target, componentFor(input.route), targetMeta)) !== 'full'
@@ -879,14 +913,13 @@ export function createBugApp(config: BugAppConfig): BugApp {
     let issue;
     try {
       issue = await getIssue(linear, body.issue);
-    } catch {
-      return json({ error: 'Issue lookup failed' }, 502);
+    } catch (err) {
+      if (err instanceof LinearError && err.notFound) issue = null;
+      else return json({ error: 'Issue lookup failed' }, 502);
     }
     // Only the person who filed the report, as identified by the host's sign-in, may add to it.
-    const followMeta = issue ? await metaOf(issue) : null;
-    const stored = followMeta?.reporterRef ?? null;
-    const expectedRef = issue ? await reporterRef(issue.id, reporter.id) : '';
-    if (!issue || !stored || !constantTimeEqual(stored, expectedRef)) {
+    const followMeta = issue ? await metaOf(issue, 'follow-up') : null;
+    if (!issue || !(await isReporterRef(followMeta?.reporterRef, issue.id, reporter.id))) {
       return json({ error: 'Only the original reporter can add details to a report' }, 403);
     }
     recentFollowUps.set(reporter.id, now);
@@ -998,10 +1031,14 @@ export function createBugApp(config: BugAppConfig): BugApp {
       return json({ error: 'Stale webhook' }, 401);
     }
     // Drop a delivery we already handled. Linear's delivery id when present, else the body's signature.
-    const deliveryId = request.headers.get('linear-delivery') ?? received;
+    // Keyed on the body's signature, which the sender cannot vary without the secret. Linear's delivery
+    // header is unsigned, so it is only an extra key and never the only one.
+    const deliveryKeys = [`sig:${received}`];
+    const header = request.headers.get('linear-delivery');
+    if (header) deliveryKeys.push(`delivery:${header}`);
     const nowMs = Date.now();
     for (const [id, at] of seenDeliveries) if (nowMs - at > DELIVERY_TTL_MS) seenDeliveries.delete(id);
-    if (seenDeliveries.has(deliveryId)) return json({ ok: true, duplicate: true });
+    if (deliveryKeys.some((k) => seenDeliveries.has(k))) return json({ ok: true, duplicate: true });
     const before = payload.updatedFrom;
     const stateChanged = !!before?.stateId;
     const assigneeChanged = !!before && Object.hasOwn(before, 'assigneeId');
@@ -1022,7 +1059,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       return json({ error: 'Issue lookup failed' }, 502);
     }
     // Only a signed rBug block names a thread. Anything else in the description is ignored.
-    const hookMeta = issue ? await metaOf(issue) : null;
+    const hookMeta = issue ? await metaOf(issue, 'webhook') : null;
     const thread = hookMeta?.thread ?? null;
     if (!issue || !thread) return json({ ok: true, skipped: true });
 
@@ -1057,7 +1094,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
     } catch {
       return json({ error: 'Slack post failed' }, 502);
     }
-    seenDeliveries.set(deliveryId, nowMs);
+    for (const k of deliveryKeys) seenDeliveries.set(k, nowMs);
     if (seenDeliveries.size > 5000) seenDeliveries.delete(seenDeliveries.keys().next().value as string);
     return json({ ok: true });
   }

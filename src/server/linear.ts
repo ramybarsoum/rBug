@@ -27,6 +27,24 @@ export interface LinearIssue {
   updatedAt?: string;
 }
 
+/** A Linear failure. `notFound` is true when Linear says the entity does not exist or the id is not valid. */
+export class LinearError extends Error {
+  constructor(message: string, readonly notFound = false, readonly status?: number) {
+    super(message);
+    this.name = 'LinearError';
+  }
+}
+
+type GraphQLErrors = Array<{ message?: string; extensions?: { type?: string; code?: string } }>;
+
+function isNotFound(errors: unknown): boolean {
+  if (!Array.isArray(errors) || errors.length === 0) return false;
+  return (errors as GraphQLErrors).every((e) => {
+    const text = `${e.message ?? ''} ${e.extensions?.type ?? ''} ${e.extensions?.code ?? ''}`;
+    return !/auth|forbidden|permission|rate/i.test(text) && /not found|invalid input|invalid id|does not exist/i.test(text);
+  });
+}
+
 export async function linearRequest<T>(
   ctx: LinearCtx,
   query: string,
@@ -38,10 +56,13 @@ export async function linearRequest<T>(
     body: JSON.stringify({ query, variables }),
     signal: timeoutSignal(),
   });
-  if (!res.ok) throw new Error(`Linear API ${res.status}`);
+  if (!res.ok) {
+    const failed = (await res.json().catch(() => null)) as { errors?: unknown } | null;
+    throw new LinearError(`Linear API ${res.status}`, res.status < 500 && isNotFound(failed?.errors), res.status);
+  }
   const body = (await res.json()) as { data?: T; errors?: unknown[] };
   if (!body.data || (Array.isArray(body.errors) && body.errors.length > 0)) {
-    throw new Error('Linear request failed');
+    throw new LinearError('Linear request failed', isNotFound(body.errors));
   }
   return body.data;
 }

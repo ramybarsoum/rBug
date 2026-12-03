@@ -22,6 +22,8 @@ export interface IssueMeta {
 }
 
 const HEADING = '## rBug metadata';
+/** What the writer may emit and the reader accepts. Component ids are validated against the same set. */
+const COMPONENT = '[a-z0-9][a-z0-9._-]*';
 
 function permalink(ref: ThreadRef, workspaceUrl: string): string {
   return `${workspaceUrl.replace(/\/$/, '')}/archives/${ref.channelId}/p${ref.threadTs.replace('.', '')}`;
@@ -57,6 +59,7 @@ export async function appendMeta(
     if (clean.thread.reporterSlackId) lines.push(`**Reporter Slack:** \`${clean.thread.reporterSlackId}\``);
     if (workspaceUrl) lines.push(`**Slack thread:** ${permalink(clean.thread, workspaceUrl)}`);
   }
+  if (clean.componentId && !new RegExp(`^${COMPONENT}$`).test(clean.componentId)) clean.componentId = null;
   if (clean.componentId) lines.push(`**Component:** \`${clean.componentId}\``);
   if (clean.reporterRef) lines.push(`**rBug reporter ref:** \`${clean.reporterRef}\``);
   lines.push(`**rBug signature:** \`${await hmacHex(key, canonical(issueId, clean))}\``);
@@ -74,7 +77,7 @@ function field(block: string, label: string, value: string): string | null {
 export async function readMeta(
   description: string | null | undefined,
   issueId: string,
-  key: string,
+  keys: string | string[],
 ): Promise<IssueMeta | null> {
   if (!description) return null;
   const at = description.lastIndexOf(`\n${HEADING}\n`);
@@ -91,9 +94,13 @@ export async function readMeta(
       ? { channelId: channel, threadTs: ts, reporterSlackId: isSlackUserId(reporterSlack) ? reporterSlack : null }
       : null,
     reporterRef: field(block, 'rBug reporter ref', '[a-f0-9]{64}'),
-    componentId: field(block, 'Component', '[A-Za-z0-9._-]+'),
+    componentId: field(block, 'Component', COMPONENT),
   };
-  return constantTimeEqual(signature, await hmacHex(key, canonical(issueId, meta))) ? meta : null;
+  // The first key signs new blocks. The rest are accepted for verification only, so a key can be rotated.
+  for (const key of Array.isArray(keys) ? keys : [keys]) {
+    if (constantTimeEqual(signature, await hmacHex(key, canonical(issueId, meta)))) return meta;
+  }
+  return null;
 }
 
 /**

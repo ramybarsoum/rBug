@@ -79,6 +79,14 @@ export interface BugAppConfig {
    * routes with `linear.assigneeByArea`. Ignored when `ownership` is set. Removed in 0.6.0.
    */
   areas?: string[];
+  /**
+   * Secret (at least 32 bytes) that signs the metadata block and the reporter reference in Linear issues.
+   * Without it rBug falls back to the Linear API key and warns once, so rotating that key would
+   * invalidate every issue. Set RBUG_SIGNING_SECRET.
+   */
+  signingSecret?: string;
+  /** Older signing secrets, accepted for verification only. Keep one while old issues are still open. */
+  previousSigningSecrets?: string[];
   /** Who owns what. Reports are routed by route, failed requests and errors, with a triage fallback. */
   ownership?: OwnershipRegistry;
   /** Modules. Every one is opt-in and does nothing when off. */
@@ -144,6 +152,8 @@ export function configFromEnv(
     config.openai = { apiKey: openaiKey, model: setting('OPENAI_MODEL') || undefined };
   }
   config.areas = list(setting('AREAS'));
+  config.signingSecret = setting('SIGNING_SECRET') || undefined;
+  config.previousSigningSecrets = list(setting('PREVIOUS_SIGNING_SECRETS'));
   const features = list(setting('FEATURES'));
   if (features) config.features = featuresFromList(features);
   config.appName = setting('NAME') || undefined;

@@ -34,6 +34,9 @@ export class OwnershipError extends Error {
   }
 }
 
+/** Stored verbatim in the signed metadata block, so it may only use characters the block can carry. */
+export const COMPONENT_ID = /^[a-z0-9][a-z0-9._-]*$/;
+
 type Obj = Record<string, unknown>;
 
 function isObj(value: unknown): value is Obj {
@@ -116,6 +119,9 @@ export function loadOwnership(input: OwnershipRegistry | string): OwnershipRegis
         return;
       }
       const label = `component "${item.id}"`;
+      if (!COMPONENT_ID.test(item.id)) {
+        issues.push(`${label}: id must be lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit (for example "orders-list"). It is stored in a signed issue block.`);
+      }
       if (seen.has(item.id)) issues.push(`${label}: duplicate component id`);
       seen.add(item.id);
       if (!text(item.name)) issues.push(`${label}: name is required`);
@@ -286,16 +292,17 @@ export function resolveRole(
 }
 
 /**
- * The literal words in the registry's route and endpoint globs. Evidence paths may only keep these words,
- * so a name or other slug in a URL never leaves the browser or reaches an issue.
+ * The path segments evidence may keep: every literal segment of the registry's route and endpoint globs
+ * exactly as written (digits, dots and underscores included, "oauth2", "export.csv"), plus segments that
+ * contain a partial wildcard ("order*"), which keep any digit-free segment they match. Whole-segment
+ * wildcards add nothing. Everything else in a URL is masked as ":id".
  */
 export function routeWords(registry: OwnershipRegistry): string[] {
   const words = new Set<string>();
   const add = (glob: string) => {
     for (const segment of glob.split('/')) {
-      for (const piece of segment.split(/[*?]/)) {
-        if (/^[a-z]+(?:-[a-z]+)*$/i.test(piece)) words.add(piece.toLowerCase());
-      }
+      if (!segment || /^\*+$/.test(segment) || segment === ':id') continue;
+      words.add(segment.toLowerCase());
     }
   };
   for (const c of registry.components) {

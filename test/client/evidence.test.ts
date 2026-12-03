@@ -245,3 +245,14 @@ test('stop leaves a wrapper that was installed on top of ours alone, and reinsta
   // Leave the global guard clean for later tests.
   (window as unknown as { fetch: typeof fetch }).fetch = ours;
 });
+
+test('a request cancelled with a custom abort reason is not a failure either', async () => {
+  const capture = startEvidence();
+  const controller = new AbortController();
+  fakeFetch.mockImplementationOnce(async () => { throw controller.signal.reason; });
+  controller.abort(new Error('component unmounted'));
+  await window.fetch('/api/concierge/requests', { signal: controller.signal }).catch(() => undefined);
+  await Promise.resolve();
+  expect(capture.snapshot().events.some((e) => e.type === 'request')).toBe(false);
+  capture.stop();
+});

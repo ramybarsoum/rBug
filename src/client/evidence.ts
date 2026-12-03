@@ -147,7 +147,10 @@ function install(st: Install) {
     };
     const result = originalFetch.call(this, input, init);
     // A cancelled request is not a failure. Status 0 is kept for real network errors only.
-    result.then((res) => report(res.status), (error) => { if (!isAbort(error)) report(0); });
+    // controller.abort(reason) rejects with the reason, not an AbortError, so the request's own signal is
+    // checked as well.
+    const signal = init?.signal ?? (isRequest ? input.signal : undefined);
+    result.then((res) => report(res.status), (error) => { if (!isAbort(error) && !signal?.aborted) report(0); });
     return result;
   };
   win.fetch = patchedFetch;

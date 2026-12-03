@@ -25,26 +25,52 @@ function isLooseIdSegment(segment: string): boolean {
 const WORD = /^[a-z]+(?:-[a-z]+)*$/i;
 const VERSION = /^v\d{1,2}$/i;
 
-export type PathWords = ReadonlySet<string>;
+export interface PathWords {
+  /** Path segments kept exactly as written (lowercase). */
+  literals: ReadonlySet<string>;
+  /** Partial-wildcard segments such as "order*". A segment that matches one and has no digit is kept. */
+  patterns: readonly RegExp[];
+}
 
+/**
+ * Builds the allowlist from the strings routeWords() produces: literal segments, and segments that
+ * contain "*" or "?" as patterns.
+ */
 export function pathWordSet(words: readonly string[] | undefined): PathWords | undefined {
-  return words ? new Set(words.map((w) => w.toLowerCase())) : undefined;
+  if (!words) return undefined;
+  const literals = new Set<string>();
+  const patterns: RegExp[] = [];
+  for (const raw of words) {
+    const word = raw.toLowerCase();
+    if (/[*?]/.test(word)) {
+      const body = [...word].map((ch) => (ch === '*' ? '.*' : ch === '?' ? '.' : ch.replace(/[.+^${}()|[\]\\]/g, '\\$&'))).join('');
+      patterns.push(new RegExp(`^${body}$`));
+    } else literals.add(word);
+  }
+  return { literals, patterns };
 }
 
 /**
  * Keeps a segment only when it is plainly a word: letters and hyphens, or a version such as v2. Anything
  * with a digit, a dot, an underscore, an @ or any other character becomes ":id", so identifiers of any
- * shape ("MRN00123456", "order-98765", "123.pdf", tokens) are removed. With an allowlist of path words
- * (from the ownership registry), a word that is not on it is also replaced, which removes slugs such as
- * names. Input must be a pathname with no query or fragment.
+ * shape ("MRN00123456", "order-98765", "123.pdf", tokens) are removed. Without a registry, a name-like
+ * slug such as "john-smith" is a word and survives. With an allowlist (from the ownership registry's
+ * globs) only these survive: a literal glob segment exactly as written, and a segment that matches a
+ * partial-wildcard glob segment ("orders" for "order*") and contains no digit. Everything else, names
+ * and slugs included, is replaced. Input must be a pathname with no query or fragment.
  */
 export function normalizePath(path: string, words?: PathWords): string {
   const out = path
     .split('/')
     .map((segment) => {
       if (!segment || segment === ID_PLACEHOLDER || VERSION.test(segment)) return segment;
-      if (isLooseIdSegment(segment) || !WORD.test(segment)) return ID_PLACEHOLDER;
-      return words && !words.has(segment.toLowerCase()) ? ID_PLACEHOLDER : segment;
+      const lower = segment.toLowerCase();
+      if (words) {
+        if (words.literals.has(lower)) return segment;
+        if (!/\d/.test(segment) && !isLooseIdSegment(segment) && words.patterns.some((p) => p.test(lower))) return segment;
+        return ID_PLACEHOLDER;
+      }
+      return isLooseIdSegment(segment) || !WORD.test(segment) ? ID_PLACEHOLDER : segment;
     })
     .join('/');
   return out.startsWith('/') ? out : `/${out}`;

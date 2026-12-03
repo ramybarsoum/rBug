@@ -56,3 +56,13 @@ test('the command exits non-zero on errors and zero otherwise', () => {
   expect(runOwnershipCli(['check', join(dir, 'nope.yaml')], (l) => out.push(l))).toBe(1);
   expect(runOwnershipCli(['bogus'], (l) => out.push(l))).toBe(1);
 });
+
+test('warns about globs that can never match after id masking', () => {
+  const text = yaml.replace('"/concierge/**"', '"/concierge/**", "/orders/b1*", "/oauth2/**", "/export.csv"')
+    .replace('endpoints: ["GET /api/x"]', 'endpoints: ["GET /api/order*", "GET /api/b2*"]');
+  const result = checkOwnership(text);
+  expect(result.ok).toBe(true);
+  expect(result.lines).toContain('warning: component "concierge" route /orders/b1* can never match after id masking');
+  expect(result.lines).toContain('warning: component "api-only" endpoint GET /api/b2* can never match after id masking');
+  expect(result.lines.filter((l) => l.includes('never match'))).toHaveLength(2);
+});

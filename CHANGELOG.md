@@ -10,7 +10,11 @@ Security and correctness fixes found in review:
 - Path masking: any segment that is not plainly a word becomes `:id`, and with a registry unknown words are masked too. Routing reasons use the masked route.
 - Cancelled fetch and XHR requests are no longer recorded as failures. Removing the collector no longer clobbers wrappers installed after it.
 - The component for a report uses the most recent failed request, and an unrelated endpoint no longer overrides the page's component.
-- Linear webhook deliveries are handled once.
+- Linear webhook deliveries are handled once, keyed on the body signature (the unsigned `linear-delivery` header is only an extra key).
+- Component ids are validated (`^[a-z0-9][a-z0-9._-]*$`) so the signed block can always be read back.
+- New `signingSecret` (`RBUG_SIGNING_SECRET`, at least 32 bytes) and `previousSigningSecrets` sign and verify the metadata block and reporter reference, so rotating the Linear key no longer invalidates issues. Without it rBug falls back to the Linear key and warns once. `meta_invalid` is logged when an rBug issue has no valid block.
+- The path allowlist keeps literal glob segments exactly as written and digit-free matches of partial wildcards, so `/oauth2/**`, `/export.csv` and `GET /api/order*` still match. `rbug ownership check` warns about globs that cannot match after masking.
+- A nonexistent issue id on `duplicate_of` or a follow-up answers 403 like any unusable issue. Requests cancelled with a custom abort reason are not recorded as failures.
 
 Feature modules, and the end of areas.
 

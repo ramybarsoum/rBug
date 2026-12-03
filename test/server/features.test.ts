@@ -726,18 +726,165 @@ test('the signed reporter reference is stored when duplicates is on, even withou
   expect(description).toContain(`**rBug reporter ref:** \`${reporterRefFor(issue.id, reporter.id)}\``);
 });
 
-test('the Linear webhook drops a replayed delivery', async () => {
+test('the Linear webhook drops a replayed delivery, even with a fresh or missing delivery header', async () => {
   const { app, calls } = setup({}, { description: rbugDescription() });
   const first = webhookRequest({ updatedFrom: { stateId: 's' } });
   const replay = first.clone();
-  const sameDelivery = webhookRequest({ updatedFrom: { stateId: 's' } });
-  sameDelivery.headers.set('linear-delivery', 'delivery-1');
-  const sameDeliveryAgain = webhookRequest({ updatedFrom: { stateId: 's' }, webhookTimestamp: Date.now() + 1 });
-  sameDeliveryAgain.headers.set('linear-delivery', 'delivery-1');
+  const withFreshHeader = first.clone();
+  withFreshHeader.headers.set('linear-delivery', 'attacker-chosen-id');
+  const another = webhookRequest({ updatedFrom: { stateId: 's' }, webhookTimestamp: Date.now() + 5 });
 
   expect(await (await app.handleLinearWebhook(first)).json()).toEqual({ ok: true });
   expect(await (await app.handleLinearWebhook(replay)).json()).toEqual({ ok: true, duplicate: true });
-  expect(await (await app.handleLinearWebhook(sameDelivery)).json()).toEqual({ ok: true });
-  expect(await (await app.handleLinearWebhook(sameDeliveryAgain)).json()).toEqual({ ok: true, duplicate: true });
+  expect(await (await app.handleLinearWebhook(withFreshHeader)).json()).toEqual({ ok: true, duplicate: true });
+  // A genuinely different delivery is still handled.
+  expect(await (await app.handleLinearWebhook(another)).json()).toEqual({ ok: true });
   expect(calls.filter((c) => c.url.href === slackApi + '/chat.postMessage')).toHaveLength(2);
+});
+
+// ---- second review: ids, signing secret, masking vs globs, enumeration, abort reasons ----
+
+test('component ids that the signed block cannot carry are rejected at startup', () => {
+  for (const id of ['Orders & Billing', 'orders/list', 'Orders', ' x', 'a b', '-lead']) {
+    const bad = structuredClone(registry);
+    bad.components[0]!.id = id;
+    expect(() => createBugApp({ getReporter, ownership: bad })).toThrow(/id must be lowercase/);
+  }
+  const ok = structuredClone(registry);
+  ok.components[0]!.id = 'orders.list_v2-a';
+  expect(() => createBugApp({ getReporter, ownership: ok })).not.toThrow();
+});
+
+test('a component id round-trips through the signed block', async () => {
+  const { appendMeta, readMeta } = await import('../../src/server/thread.js');
+  const meta = { thread: null, reporterRef: null, componentId: 'orders.list_v2-a' };
+  expect(await readMeta(await appendMeta('d', 'i1', 'k', meta), 'i1', 'k')).toEqual(meta);
+  // The writer drops an id the reader could not accept, so a block is never signed and then unreadable.
+  const dropped = await appendMeta('d', 'i1', 'k', { ...meta, componentId: 'Orders & Billing' });
+  expect(await readMeta(dropped, 'i1', 'k')).toEqual({ ...meta, componentId: null });
+});
+
+const SECRET = 's'.repeat(40);
+const NEW_SECRET = 'n'.repeat(40);
+const signedWith = (secret: string, id = issue.id) => {
+  const ref = createHmac('sha256', secret).update(`reporter:${id}:${reporter.id}`).digest('hex');
+  const canonical = ['rbug-meta-v1', id, channelId, threadTs, reporterSlackId, '', ref].join('|');
+  return [
+    'Text', '', '**Reporter:** Example Reporter', '**Severity:** P2', '## What happened', '', 'The concierge list is cut off', '',
+    '---', '## rBug metadata', `**Slack channel:** \`${channelId}\``, `**Slack thread ts:** \`${threadTs}\``,
+    `**Reporter Slack:** \`${reporterSlackId}\``, `**rBug reporter ref:** \`${ref}\``,
+    `**rBug signature:** \`${createHmac('sha256', secret).update(canonical).digest('hex')}\``,
+  ].join('\n');
+};
+
+test('signingSecret signs new blocks, is required to be at least 32 bytes, and warns when absent', async () => {
+  expect(() => createBugApp({ getReporter, linear, signingSecret: 'short' })).toThrow('at least 32 bytes');
+  const warnings: string[] = [];
+  const logger = { warn: (e: string) => warnings.push(e), error() {} };
+  setup({ logger });
+  expect(warnings).toContain('signing_secret_missing');
+  warnings.length = 0;
+  const { app, calls } = setup({ logger, signingSecret: SECRET, features: { followUps: true } });
+  expect(warnings).not.toContain('signing_secret_missing');
+  await app.handleReport(post(report));
+  const written = ((calls.find((c) => c.operation === 'UpdateIssue')?.body as { variables: { input: { description: string } } }).variables.input.description);
+  const { readMeta } = await import('../../src/server/thread.js');
+  expect(await readMeta(written, issue.id, SECRET)).not.toBeNull();
+  expect(await readMeta(written, issue.id, linear.apiKey)).toBeNull();
+});
+
+test('rotation: previousSigningSecrets verify old issues but never sign, and an unlisted secret is refused', async () => {
+  const old = signedWith(SECRET);
+  const rotated = setup({ signingSecret: NEW_SECRET, previousSigningSecrets: [SECRET], features: { followUps: true } }, { description: old });
+  expect((await rotated.app.fetch(followUp({}))).status).toBe(201);
+  const response = await rotated.app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
+  expect(await response.json()).toEqual({ ok: true });
+
+  const unlisted = setup({ signingSecret: NEW_SECRET, features: { followUps: true } }, { description: old });
+  expect((await unlisted.app.fetch(followUp({}))).status).toBe(403);
+});
+
+test('an rBug issue with no valid block logs meta_invalid, without report text, in each path', async () => {
+  const events: Array<[string, unknown]> = [];
+  const logger = { warn: (e: string, d?: unknown) => events.push([e, d]), error() {} };
+  const broken = rbugDescription().replace('__SIGN__', 'f'.repeat(64));
+  const { app } = setup({ logger, features: { followUps: true, duplicates: true } }, { description: broken });
+  await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
+  await app.fetch(followUp({}));
+  await app.handleReport(post({ ...report, duplicate_of: issue.id }));
+  const invalid = events.filter(([e]) => e === 'meta_invalid');
+  expect(invalid.map(([, d]) => (d as { where: string }).where).sort()).toEqual(['follow-up', 'join', 'webhook']);
+  expect(JSON.stringify(invalid)).not.toContain('concierge list');
+});
+
+// ---- masking versus globs ----
+
+const words = (...globs: string[]) => {
+  const r = structuredClone(registry);
+  r.components[0]!.match = { routes: globs.filter((g) => g.startsWith('/')), endpoints: globs.filter((g) => !g.startsWith('/')) };
+  return r;
+};
+
+test('literal glob segments with digits, dots and underscores, and partial wildcards, still match after masking', async () => {
+  const { normalizePath, pathWordSet } = await import('../../src/shared/normalize.js');
+  const { routeWords } = await import('../../src/server/ownership.js');
+  const { routeOwner } = await import('../../src/server/route-owner.js');
+  const r = words('/oauth2/**', '/export.csv', 'GET /api/order*', '/files/data_v2/**');
+  const allow = pathWordSet(routeWords(r));
+  const masked = (p: string) => normalizePath(p, allow);
+  expect(masked('/oauth2/callback')).toBe('/oauth2/:id');
+  expect(masked('/export.csv')).toBe('/export.csv');
+  expect(masked('/api/orders')).toBe('/api/orders');
+  expect(masked('/api/order-98765')).toBe('/api/:id');
+  expect(masked('/api/orders/jane-doe')).toBe('/api/orders/:id');
+  expect(masked('/files/data_v2/x')).toBe('/files/data_v2/:id');
+  const summary = (route: string) => ({ route, failedRequests: [], errors: [], allRequestsOk: true, requestCount: 0 });
+  for (const route of ['/oauth2/callback', '/export.csv', '/files/data_v2/x']) {
+    expect(routeOwner(r, summary(masked(route)), { text: '' }).componentId).toBe('concierge-requests');
+  }
+});
+
+test('masked routes keep working end to end for a registry with such globs', async () => {
+  const r = words('/oauth2/**');
+  const { app, calls } = setup({ ownership: r, features: { steps: true } }, { users: [] });
+  await app.handleReport(post({ ...report, current_url: 'https://app.example/oauth2/callback?code=x' }));
+  const input = (calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
+  expect(input.description).toContain('**Component:** `concierge-requests`');
+});
+
+test('/config sends the allowlist the widget needs, and routes it from the registry', async () => {
+  const { app } = setup({ ownership: words('/oauth2/**', 'GET /api/order*'), features: { steps: true } });
+  const body = await (await app.fetch(new Request(baseUrl + '/config'))).json();
+  expect(body.features.steps.pathWords).toEqual(['api', 'oauth2', 'order*']);
+});
+
+// ---- enumeration through lookup errors ----
+
+function failingLookup(response: Response) {
+  return createBugApp({
+    getReporter, linear, slack, features: { duplicates: { canRead: () => true }, followUps: true },
+    fetch: async () => response.clone(),
+    logger: { warn() {}, error() {} },
+  });
+}
+const notFound = () => Response.json({ errors: [{ message: 'Entity not found: Issue', extensions: { type: 'invalid input' } }], data: null });
+
+test('duplicate_of and follow-ups answer a nonexistent issue like any other issue that cannot be used', async () => {
+  const missing = failingLookup(notFound());
+  const join = await missing.handleReport(post({ ...report, duplicate_of: 'nope-123' }));
+  expect(join.status).toBe(403);
+  const unjoinable = setup({ features: { duplicates: { canRead: () => false } } }, { description: rbugDescription() });
+  const other = await unjoinable.app.handleReport(post({ ...report, duplicate_of: issue.id }));
+  expect(await join.json()).toEqual(await other.json());
+  expect((await missing.fetch(followUp({ issue: 'NOPE-1' }))).status).toBe(403);
+});
+
+test.each([
+  ['a 503', () => Response.json({}, { status: 503 })],
+  ['an auth failure', () => Response.json({ errors: [{ message: 'Authentication required', extensions: { type: 'authentication error' } }] })],
+  ['a 401', () => Response.json({ errors: [{ message: 'Invalid API key' }] }, { status: 401 })],
+])('a genuine Linear outage (%s) is still a 502', async (_name, make) => {
+  const down = failingLookup(make());
+  expect((await down.handleReport(post({ ...report, duplicate_of: 'nope-123' }))).status).toBe(502);
+  expect((await down.fetch(followUp({ issue: 'NOPE-1' }))).status).toBe(502);
 });
