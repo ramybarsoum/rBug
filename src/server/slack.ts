@@ -53,6 +53,7 @@ function sectionBlocks(label: string, text: string): unknown[] {
 
 export interface SlackReport {
   tier: Tier;
+  area?: string | null;
   reporterName: string;
   reporterEmail: string | null;
   whatHappened: string;
@@ -73,7 +74,7 @@ export async function postReport(
   r: SlackReport,
 ): Promise<{ ok: boolean; ts: string | null; error?: string }> {
   const mention = r.assigneeSlackId ? `<@${r.assigneeSlackId}>` : null;
-  const heading = `${r.tier} bug report`;
+  const heading = r.area ? `${r.tier}: ${r.area}` : `${r.tier} bug report`;
   const meta = [`*Reporter:* ${slackEscape(r.reporterName)}`];
   if (mention) meta.push(`*Assigned engineer:* ${mention}`);
   if (r.routingReason) meta.push(`*Routing:* ${slackEscape(r.routingReason)}`);

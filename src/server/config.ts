@@ -10,11 +10,26 @@ export interface Reporter {
   email?: string | null;
 }
 
+export interface DuplicateCandidate {
+  issueId: string;
+  componentId: string | null;
+  reporterEmail?: string | null;
+}
+
 export interface FeaturesConfig {
   /** Capture a short, anonymized trail of what happened before the report. Default off. */
   steps?: boolean | { windowMs?: number; maxEvents?: number };
   /** Offer open Linear issues that look like this report. Needs Linear. Default off. */
-  duplicates?: boolean | { lookbackDays?: number; maxCandidates?: number };
+  duplicates?: boolean | {
+    lookbackDays?: number;
+    maxCandidates?: number;
+    /**
+     * Who may read a candidate's report text. Without it, candidates are limited to the new report's
+     * ownership component and show only identifier, status, component and a generic title. Reports the
+     * reporter filed themselves are always readable.
+     */
+    canRead?: (reporter: Reporter, candidate: DuplicateCandidate) => boolean | Promise<boolean>;
+  };
   /** Let the original reporter add detail to a report. Needs Linear. Default off. */
   followUps?: boolean;
   /** Post Linear status changes to the Slack thread. Needs linear.webhookSecret. Default on when the secret is set. */
@@ -37,7 +52,7 @@ export interface BugAppConfig {
     labelId?: string;
     /** Signing secret of the Linear webhook. Enables status sync to Slack. */
     webhookSecret?: string;
-    /** @deprecated Ignored. Route with `ownership` instead. Removed in 0.6.0. */
+    /** @deprecated Only used with `areas` when no `ownership` registry is set. Removed in 0.6.0. */
     assigneeByArea?: Record<string, string>;
   };
   slack?: {
@@ -48,7 +63,10 @@ export interface BugAppConfig {
   };
   /** Enables the screenshot draft. Without it, people type the description themselves. */
   openai?: { apiKey: string; model?: string };
-  /** @deprecated Ignored. Components and owners come from `ownership`. Removed in 0.6.0. */
+  /**
+   * @deprecated Only used when no `ownership` registry is set (0.3.x behavior): shows an Area picker and
+   * routes with `linear.assigneeByArea`. Ignored when `ownership` is set. Removed in 0.6.0.
+   */
   areas?: string[];
   /** Who owns what. Reports are routed by route, failed requests and errors, with a triage fallback. */
   ownership?: OwnershipRegistry;

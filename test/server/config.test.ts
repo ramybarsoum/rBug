@@ -39,6 +39,7 @@ test('routes signed-in GET /config to the widget configuration; only linearSync 
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
     tiers: ['P0', 'P1', 'P2', 'P3'],
+    areas: [],
     draft: false,
     features: { steps: false, duplicates: false, followUps: false, linearSync: true },
   });

@@ -8,8 +8,9 @@ Feature modules, and the end of areas.
 - `duplicates`: `POST /matches` returns up to N open Linear issues (same page or component first, then Linear search). "Same problem" comments on the issue and posts "Also reported:" in its Slack thread instead of creating a new issue (`duplicate_of` on the report).
 - `followUps`: `POST /follow-up` lets the original reporter add detail and screenshots to a report. Identity is a signed reference stored in the issue description.
 - `linearSync` is now a named module. It also posts closed, reopened and assignee-change messages.
-- Removed the Area picker and `area` from the report. `areas`, `RBUG_AREAS` and `linear.assigneeByArea` are ignored with a one-time deprecation warning, and will be removed in 0.6.0. The setup wizard no longer asks for areas.
-- `GET /config` no longer returns `areas`; it returns `features`.
+- Deprecated areas. Not a breaking change: without an `ownership` registry, `areas`, `RBUG_AREAS` and `linear.assigneeByArea` keep the 0.3.x behavior (Area picker, validation, assignee by area) with a one-time deprecation warning. With a registry they are ignored. Removal is planned for 0.6.0. The setup wizard no longer asks for areas.
+- `GET /config` still returns `areas` (empty unless the legacy picker is active) and now also returns `features`.
+- `duplicates` has a read gate. By default `/matches` lists only same-component candidates with identifier, status, component name and a generic title, and your own reports in full. `features.duplicates.canRead` opens it up. Joining an unreadable candidate returns 403.
 - Added `yaml` as a dependency.
 
 ## 0.4.0

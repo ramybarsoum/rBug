@@ -1,9 +1,11 @@
-import type { BugAppConfig } from './config.js';
+import type { BugAppConfig, FeaturesConfig } from './config.js';
 import { DEFAULT_EVIDENCE_LIMITS, type EvidenceLimits } from './evidence.js';
+
+type DuplicatesOptions = Exclude<NonNullable<FeaturesConfig['duplicates']>, boolean>;
 
 export interface ResolvedFeatures {
   steps: EvidenceLimits | false;
-  duplicates: { lookbackDays: number; maxCandidates: number } | false;
+  duplicates: { lookbackDays: number; maxCandidates: number; canRead?: DuplicatesOptions['canRead'] } | false;
   followUps: boolean;
   linearSync: boolean;
 }
@@ -51,6 +53,7 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
     duplicates = {
       lookbackDays: bounded('features.duplicates.lookbackDays', o.lookbackDays, 30, 1, 365),
       maxCandidates: bounded('features.duplicates.maxCandidates', o.maxCandidates, 3, 1, 10),
+      canRead: o.canRead,
     };
   }
 

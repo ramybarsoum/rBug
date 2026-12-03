@@ -29,6 +29,7 @@ export interface ReportBugButtonProps {
 
 const fallback: BugAppClientConfig = {
   tiers: ['P0', 'P1', 'P2', 'P3'],
+  areas: [],
   draft: false,
   features: { steps: false, duplicates: false, followUps: false, linearSync: false },
 };
@@ -186,6 +187,7 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   const title = useRef<HTMLHeadingElement>(null);
   const [config, setConfig] = useState(fallback);
   const [tier, setTier] = useState<BugReportBody['tier']>('P2');
+  const [area, setArea] = useState('');
   const [description, setDescription] = useState('');
   const [expected, setExpected] = useState('');
   const nextShotId = useRef(1);
@@ -226,6 +228,7 @@ function ReportDialog({ session, close, onSubmitted, className }: {
       if (!mounted) return;
       setConfig({ ...fallback, ...settings, features: { ...fallback.features, ...settings.features } });
       setTier((value) => settings.tiers.includes(value) ? value : settings.tiers[0] ?? 'P2');
+      setArea(settings.areas?.[0] ?? '');
       setDrafting(settings.draft && !!session.screenshot);
     });
     void session.draft.then((draft) => {
@@ -304,6 +307,7 @@ function ReportDialog({ session, close, onSubmitted, className }: {
       if (session.controller.signal.aborted) return;
       const body: BugReportBody = {
         tier: settings.tiers.includes(tier) ? tier : settings.tiers[0] ?? tier,
+        ...(settings.areas?.length ? { area: settings.areas.includes(area) ? area : settings.areas[0] } : {}),
         what_happened: description,
         expected_behavior: expected || undefined,
         current_url: location.href,
@@ -430,7 +434,9 @@ function ReportDialog({ session, close, onSubmitted, className }: {
             <p style={{ margin: 0 }}>These open reports look similar. Is yours the same problem?</p>
             {similar.map((match) => (
               <div key={match.id} data-rbug-slot="field" style={field}>
-                <a href={match.url} target="_blank" rel="noopener noreferrer">{match.identifier}</a>
+                {match.url
+                  ? <a href={match.url} target="_blank" rel="noopener noreferrer">{match.identifier}</a>
+                  : <span>{match.identifier}</span>}
                 <span>{match.title}</span>
                 <small>{match.state}</small>
                 <button type="button" style={button} disabled={sending} onClick={() => { void send(match.id); }}>
@@ -454,6 +460,14 @@ function ReportDialog({ session, close, onSubmitted, className }: {
                 {config.tiers.map((option) => <option key={option}>{option}</option>)}
               </select>
             </label>
+            {!!config.areas.length && (
+              <label data-rbug-slot="field" style={field}>
+                Area
+                <select style={control} value={area} onChange={(event) => setArea(event.target.value)}>
+                  {config.areas.map((option) => <option key={option}>{option}</option>)}
+                </select>
+              </label>
+            )}
             <label data-rbug-slot="field" style={field}>
               What happened
               <textarea style={control} required minLength={10} maxLength={maxLength} rows={4}

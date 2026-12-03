@@ -9,10 +9,26 @@ export interface MatchCandidate {
   id: string;
   identifier: string;
   title: string;
-  url: string;
+  /** Withheld (null) when the reporter may not read the report. */
+  url: string | null;
   state: string;
   /** Same page or component as the new report. These are listed first. */
   same_page: boolean;
+  /** Component id from the ranking, replaced by the component name in responses. */
+  component: string | null;
+  /** True when the text was withheld because the reporter may not read it. */
+  redacted: boolean;
+}
+
+/** A ranked candidate with its issue, so the caller can apply the read gate before anything is returned. */
+export type RankedCandidate = MatchCandidate & { issue: LinearIssue };
+
+export function issueComponentId(description: string | null | undefined): string | null {
+  return description?.match(/^\*\*Component:\*\* `([^`]+)`/m)?.[1] ?? null;
+}
+
+export function issueReporterEmail(description: string | null | undefined): string | null {
+  return description?.match(/^\*\*Reporter:\*\* .*\(([^()\s]+@[^()\s]+)\)\s*$/m)?.[1] ?? null;
 }
 
 /** Strict: only the route and the description are accepted. No screenshots, no evidence, no free fields. */
@@ -71,7 +87,6 @@ export interface FindOptions {
   componentId?: string | null;
   description: string;
   lookbackDays: number;
-  maxCandidates: number;
   now?: () => number;
 }
 
@@ -80,7 +95,7 @@ export interface FindOptions {
  * Same page or component first, then text matches from Linear search. Needs two shared words either way
  * for text, one for same page.
  */
-export async function findSimilarIssues(ctx: LinearCtx, o: FindOptions): Promise<MatchCandidate[]> {
+export async function findSimilarIssues(ctx: LinearCtx, o: FindOptions): Promise<RankedCandidate[]> {
   const terms = matchTerms(o.description);
   if (terms.length === 0) return [];
   const since = new Date((o.now ?? Date.now)() - o.lookbackDays * 86_400_000).toISOString();
@@ -119,7 +134,7 @@ export async function findSimilarIssues(ctx: LinearCtx, o: FindOptions): Promise
     return terms.filter((t) => have.has(t)).length;
   };
   const seen = new Set<string>();
-  const out: MatchCandidate[] = [];
+  const out: RankedCandidate[] = [];
   const add = (issues: LinearIssue[], samePageGroup: boolean, min: number) => {
     const ranked = issues
       .filter((i) => isJoinable(i, o.teamId))
@@ -136,10 +151,13 @@ export async function findSimilarIssues(ctx: LinearCtx, o: FindOptions): Promise
         url: issue.url,
         state: issue.state.name,
         same_page: samePageGroup,
+        component: issueComponentId(issue.description),
+        redacted: false,
+        issue,
       });
     }
   };
   if (same.status === 'fulfilled') add(same.value.issues.nodes, true, 1);
   if (text.status === 'fulfilled') add(text.value.searchIssues.nodes, false, 2);
-  return out.slice(0, o.maxCandidates);
+  return out;
 }

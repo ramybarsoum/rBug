@@ -1,6 +1,13 @@
 import type { BugAppConfig, Reporter } from './config.js';
 import { draftFromScreenshot, isBoundedPng } from './draft.js';
-import { findSimilarIssues, isJoinable, parseMatchInput } from './duplicates.js';
+import {
+  findSimilarIssues,
+  isJoinable,
+  issueComponentId,
+  issueReporterEmail,
+  parseMatchInput,
+  type MatchCandidate,
+} from './duplicates.js';
 import {
   formatSteps,
   parseEvidence,
@@ -19,6 +26,7 @@ import {
   updateDescription,
   uploadScreenshot,
   type LinearCtx,
+  type LinearIssue,
   type RoutingInfo,
   type Screenshot,
 } from './linear.js';
@@ -78,6 +86,8 @@ const SLACK_STEP_LINES = 8;
 /** What the browser sends to POST <base>. */
 export interface BugReportBody {
   tier: Tier;
+  /** Legacy (0.3.x). Only accepted when `areas` is set and no ownership registry is configured. */
+  area?: string | null;
   what_happened: string;
   expected_behavior?: string | null;
   current_url?: string | null;
@@ -116,6 +126,8 @@ export interface BugReportResult {
 /** What GET <base>/config returns to the widget. */
 export interface BugAppClientConfig {
   tiers: readonly Tier[];
+  /** Legacy picker options. Empty unless `areas` is set and no ownership registry is configured. */
+  areas: string[];
   draft: boolean;
   /** The enabled modules. The widget only shows what is on. */
   features: ClientFeatures;
@@ -195,9 +207,14 @@ export function createBugApp(config: BugAppConfig): BugApp {
   const recentDrafts = new Map<string, number>();
   const recentFollowUps = new Map<string, number>();
 
-  if ((config.areas?.length ?? 0) > 0 || config.linear?.assigneeByArea) {
+  // 0.3.x back-compat: without a registry, areas and assigneeByArea keep working. With one, they are ignored.
+  const hasLegacy = (config.areas?.length ?? 0) > 0 || !!config.linear?.assigneeByArea;
+  const areas = !ownership ? (config.areas ?? []) : [];
+  if (hasLegacy) {
     log.warn('deprecated_areas', {
-      message: 'areas and linear.assigneeByArea are ignored and will be removed in 0.6.0. Use ownership.',
+      message: ownership
+        ? 'areas and linear.assigneeByArea are ignored because ownership is set. They will be removed in 0.6.0.'
+        : 'areas and linear.assigneeByArea still work but are deprecated and will be removed in 0.6.0. Move to ownership routing.',
     });
   }
 
@@ -317,10 +334,43 @@ export function createBugApp(config: BugAppConfig): BugApp {
     };
   }
 
+  function componentFor(route: string | null): string | null {
+    return ownership && route ? routeOwner(ownership, null, { text: '', route }).componentId : null;
+  }
+
+  /**
+   * The read gate for duplicates. 'full': reports the reporter filed, or that canRead allows.
+   * 'redacted': without canRead, same component as the new report, no report text. null: not visible.
+   */
+  async function readAccess(
+    reporter: Reporter,
+    issue: LinearIssue,
+    newComponentId: string | null,
+  ): Promise<'full' | 'redacted' | null> {
+    const gate = features.duplicates;
+    if (!gate) return null;
+    const email = issueReporterEmail(issue.description);
+    const stored = extractReporterRef(issue.description);
+    const own =
+      (!!email && !!reporter.email && email.toLowerCase() === reporter.email.toLowerCase()) ||
+      (!!stored && constantTimeEqual(stored, await reporterRef(issue.id, reporter.id)));
+    if (own) return 'full';
+    const componentId = issueComponentId(issue.description);
+    if (gate.canRead) {
+      try {
+        return (await gate.canRead(reporter, { issueId: issue.id, componentId, reporterEmail: email })) ? 'full' : null;
+      } catch {
+        return null;
+      }
+    }
+    return componentId && componentId === newComponentId ? 'redacted' : null;
+  }
+
   async function handleConfig(request: Request): Promise<Response> {
     if (!(await reporterFor(request))) return json({ error: 'Unauthorized' }, 401);
     const body: BugAppClientConfig = {
       tiers: TIERS,
+      areas,
       draft: !!config.openai,
       features: clientFeatures(features),
     };
@@ -344,6 +394,11 @@ export function createBugApp(config: BugAppConfig): BugApp {
     if (!body || typeof body !== 'object' || !TIERS.includes(body.tier)) {
       return json({ error: `tier must be one of ${TIERS.join(', ')}` }, 422);
     }
+    const area = typeof body.area === 'string' && body.area.trim() ? body.area.trim() : null;
+    if (areas.length > 0 && (!area || !areas.includes(area))) {
+      return json({ error: `area must be one of ${areas.join(', ')}` }, 422);
+    }
+    if (areas.length === 0 && area && !hasLegacy) return json({ error: 'area is not configured' }, 422);
     if (
       typeof body.what_happened !== 'string' ||
       body.what_happened.trim().length < 10 ||
@@ -393,6 +448,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
 
     log.warn('received', {
       tier: body.tier,
+      area: areas.length ? area : null,
       screenshot_count: screenshots.length,
       steps: !!evidence,
       joining: !!duplicateOf,
@@ -417,6 +473,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
         reporterName: reporter.name,
         reporterEmail: reporter.email ?? null,
         tier: body.tier,
+        area: areas.length ? area : null,
         whatHappened: body.what_happened,
         expected,
         route,
@@ -429,13 +486,13 @@ export function createBugApp(config: BugAppConfig): BugApp {
       try {
         issue = await createIssue(linear, {
           teamId: config.linear.teamId,
-          title: `[${body.tier}] ${truncate(body.what_happened.trim().split('\n')[0], 80)}`,
+          title: `[${body.tier}] ${areas.length && area ? `${area}: ` : ''}${truncate(body.what_happened.trim().split('\n')[0], 80)}`,
           description,
           priority: TIER_PRIORITY[body.tier],
           projectId: owner?.projectId ?? config.linear.projectId,
           stateId: config.linear.stateId,
           labelId: config.linear.labelId,
-          assigneeId: owner?.assigneeId ?? undefined,
+          assigneeId: owner?.assigneeId ?? (areas.length && area ? config.linear.assigneeByArea?.[area] : undefined),
         });
       } catch (err) {
         log.error('linear_error', { message: externalErrorMessage(err) });
@@ -456,6 +513,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       try {
         const posted = await postReport(slack, config.slack.channelId, {
           tier: body.tier,
+          area: areas.length ? area : null,
           reporterName: reporter.name,
           reporterEmail: reporter.email ?? null,
           whatHappened: body.what_happened,
@@ -560,6 +618,11 @@ export function createBugApp(config: BugAppConfig): BugApp {
       return json({ error: 'That report is closed or unavailable. Send a new report instead.' }, 409);
     }
 
+    // Same gate as /matches, enforced here so a hidden candidate cannot be joined by id.
+    if (!(await readAccess(reporter, target, componentFor(input.route)))) {
+      return json({ error: 'You cannot add to that report' }, 403);
+    }
+
     const uploaded = await uploadAll(input.screenshots);
     if (uploaded.failed) errors.push('Linear screenshot upload failed');
     try {
@@ -610,7 +673,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
   async function handleMatches(request: Request): Promise<Response> {
     if (!features.duplicates || !linear || !config.linear) return json({ error: 'Not found' }, 404);
     if (!originAllowed(request)) return json({ error: 'Invalid origin' }, 403);
-    if (!(await reporterFor(request))) return json({ error: 'Unauthorized' }, 401);
+    const reporter = await reporterFor(request);
+    if (!reporter) return json({ error: 'Unauthorized' }, 401);
 
     let raw: unknown;
     try {
@@ -621,17 +685,33 @@ export function createBugApp(config: BugAppConfig): BugApp {
     const input = parseMatchInput(raw);
     if (!input) return json({ error: 'route and description are required, and nothing else' }, 422);
 
-    const componentId = ownership
-      ? routeOwner(ownership, null, { text: '', route: input.route }).componentId
-      : null;
+    const componentId = componentFor(input.route);
     try {
-      const matches = await findSimilarIssues(linear, {
+      const ranked = await findSimilarIssues(linear, {
         teamId: config.linear.teamId,
         route: input.route,
         componentId,
         description: input.description,
-        ...features.duplicates,
+        lookbackDays: features.duplicates.lookbackDays,
       });
+      const matches: MatchCandidate[] = [];
+      for (const { issue, ...candidate } of ranked) {
+        if (matches.length >= features.duplicates.maxCandidates) break;
+        const access = await readAccess(reporter, issue, componentId);
+        if (!access) continue;
+        const name = ownership?.components.find((c) => c.id === candidate.component)?.name ?? candidate.component;
+        matches.push(
+          access === 'full'
+            ? { ...candidate, component: name }
+            : {
+                ...candidate,
+                component: name,
+                url: null,
+                redacted: true,
+                title: `Open report in ${name ?? 'this component'}`,
+              },
+        );
+      }
       return json({ matches });
     } catch {
       return json({ error: 'Matching unavailable. You can still send a new report.' }, 503);

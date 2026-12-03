@@ -175,6 +175,7 @@ export interface DescriptionFields {
   reporterName: string;
   reporterEmail: string | null;
   tier: string;
+  area?: string | null;
   whatHappened: string;
   expected: string | null;
   route: string | null;
@@ -207,6 +208,7 @@ export function buildDescription(f: DescriptionFields): string {
     ? `${f.reporterName} (${f.reporterEmail})`
     : f.reporterName;
   const meta = [`**Reporter:** ${reporter}`, `**Severity:** ${f.tier}`];
+  if (f.area) meta.push(`**Area:** ${f.area}`);
   if (f.route) meta.push(`**Page:** \`${f.route}\``);
   if (f.url) meta.push(`**URL:** ${f.url}`);
   if (f.userAgent) meta.push(`**Browser:** ${f.userAgent}`);

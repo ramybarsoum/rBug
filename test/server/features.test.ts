@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { createBugApp } from '../../src/server/index.js';
+import { registry } from './registry-fixture.js';
 import {
   baseUrl, channelId, issue, linear, post, rbugDescription, reporter, reporterRefFor,
   screenshot, setup, slackApi, threadTs, webhookSecret,
@@ -81,7 +82,7 @@ const candidate = (id: string, text: string, extra: Record<string, unknown> = {}
 });
 
 test('duplicates on: /matches lists same-page issues first, then text matches, and filters the rest', async () => {
-  const { app, calls } = setup({ features: { duplicates: { maxCandidates: 3 } } }, {
+  const { app, calls } = setup({ features: { duplicates: { maxCandidates: 3, canRead: () => true } } }, {
     samePage: [
       candidate('1', 'concierge list cut off narrow screen'),
       candidate('2', 'completely unrelated billing thing'),
@@ -111,7 +112,7 @@ test('duplicates on: /matches lists same-page issues first, then text matches, a
 });
 
 test('duplicates on: max candidates is respected and signed-out callers are refused', async () => {
-  const { app } = setup({ features: { duplicates: { maxCandidates: 1 } } }, {
+  const { app } = setup({ features: { duplicates: { maxCandidates: 1, canRead: () => true } } }, {
     samePage: [candidate('1', 'concierge list cut off narrow'), candidate('2', 'concierge list cut off wide')],
   });
   const { matches } = await (await app.fetch(post({ route: '/concierge', description: 'The concierge list is cut off' }, '/matches'))).json();
@@ -142,7 +143,7 @@ test('duplicates on: Linear failing answers 503 so the reporter can still send a
 });
 
 test('duplicates on: "same problem" comments on the existing issue and posts Also reported in its thread, with no new issue', async () => {
-  const { app, calls } = setup({ features: { duplicates: true, steps: true } }, { description: rbugDescription() });
+  const { app, calls } = setup({ features: { duplicates: { canRead: () => true }, steps: true } }, { description: rbugDescription() });
   const response = await app.handleReport(post({
     ...report,
     screenshots: [screenshot],
@@ -295,4 +296,129 @@ test('linearSync: other field changes are ignored', async () => {
   const response = await app.handleLinearWebhook(webhook({ updatedFrom: { priority: 2 } }));
   expect(await response.json()).toMatchObject({ ignored: true });
   expect(calls).toEqual([]);
+});
+
+// ---- duplicates read gate ----
+
+const OTHER = '**Reporter:** Other Person (other@example.com)';
+const gated = (text: string, who = OTHER, component = 'concierge-requests') =>
+  rbugDescription([`**Component:** \`${component}\``]).replace('**Reporter:** Example Reporter', who)
+    .replace('The concierge list is cut off on small screens', text);
+const gcand = (id: string, text: string, description: string) =>
+  candidate(id, text, { description });
+const ask = (app: ReturnType<typeof setup>['app']) =>
+  app.fetch(post({ route: '/concierge', description: 'The concierge list is cut off on a narrow screen' }, '/matches'));
+
+test('read gate: by default only same-component candidates are listed, with no report text', async () => {
+  const secret = 'secret clinical wording concierge list cut off';
+  const { app } = setup({ ownership: registry, features: { duplicates: true } }, {
+    samePage: [
+      gcand('1', secret, gated(secret)),
+      gcand('2', 'concierge list cut off elsewhere', gated('concierge list cut off elsewhere', OTHER, 'other-component')),
+    ],
+  });
+  const body = await (await ask(app)).json();
+  expect(body.matches).toHaveLength(1);
+  expect(body.matches[0]).toMatchObject({
+    id: '1', identifier: 'BUG-1', state: 'Todo', component: 'Concierge requests',
+    title: 'Open report in Concierge requests', url: null, redacted: true,
+  });
+  expect(JSON.stringify(body)).not.toContain('secret clinical');
+});
+
+test('read gate: without a registry nothing but your own reports is listed', async () => {
+  const { app } = setup({ features: { duplicates: true } }, {
+    samePage: [gcand('1', 'concierge list cut off narrow', gated('concierge list cut off narrow'))],
+  });
+  expect((await (await ask(app)).json()).matches).toEqual([]);
+});
+
+test('read gate: reports you filed show full text, matched by email or by signed reference', async () => {
+  const mine = gated('concierge list cut off narrow', '**Reporter:** Example Reporter (reporter@example.com)', 'other-component');
+  const viaRef = gated('concierge list cut off wide', OTHER, 'other-component') + `\n**rBug reporter ref:** \`${reporterRefFor('2', reporter.id)}\``;
+  const { app } = setup({ ownership: registry, features: { duplicates: true, followUps: true } }, {
+    samePage: [gcand('1', 'concierge list cut off narrow', mine), gcand('2', 'concierge list cut off wide', viaRef)],
+  });
+  const { matches } = await (await ask(app)).json();
+  expect(matches.map((m: { id: string; redacted: boolean }) => [m.id, m.redacted])).toEqual([['1', false], ['2', false]]);
+  expect(matches[0].title).toContain('concierge list cut off narrow');
+  expect(matches[1].title).toContain('concierge list cut off wide');
+  expect(matches[0].url).toContain('linear.app');
+});
+
+test('read gate: canRead true shows full text from any component, false hides the candidate', async () => {
+  const seen: unknown[] = [];
+  const { app } = setup({ ownership: registry, features: { duplicates: { canRead: (r, c) => { seen.push([r.id, c]); return c.issueId === '1'; } } } }, {
+    samePage: [
+      gcand('1', 'concierge list cut off narrow', gated('concierge list cut off narrow', OTHER, 'other-component')),
+      gcand('2', 'concierge list cut off wide', gated('concierge list cut off wide')),
+    ],
+  });
+  const { matches } = await (await ask(app)).json();
+  expect(matches.map((m: { id: string }) => m.id)).toEqual(['1']);
+  expect(matches[0]).toMatchObject({ redacted: false, title: expect.stringContaining('narrow') });
+  expect(seen[0]).toEqual([reporter.id, { issueId: '1', componentId: 'other-component', reporterEmail: 'other@example.com' }]);
+});
+
+test('read gate: a canRead that throws hides the candidate', async () => {
+  const { app } = setup({ ownership: registry, features: { duplicates: { canRead: () => { throw new Error('boom'); } } } }, {
+    samePage: [gcand('1', 'concierge list cut off narrow', gated('concierge list cut off narrow'))],
+  });
+  expect((await (await ask(app)).json()).matches).toEqual([]);
+});
+
+const join = (app: ReturnType<typeof setup>['app']) =>
+  app.handleReport(post({ ...report, duplicate_of: issue.id }));
+
+test('read gate: joining a candidate the reporter cannot read is rejected with 403 and writes nothing', async () => {
+  const hidden = setup({ ownership: registry, features: { duplicates: { canRead: () => false } } }, { description: gated('x text here') });
+  expect((await join(hidden.app)).status).toBe(403);
+  expect(hidden.calls.map((c) => c.operation)).toEqual(['Issue']);
+
+  const other = setup({ ownership: registry, features: { duplicates: true } }, { description: gated('x text here', OTHER, 'other-component') });
+  expect((await join(other.app)).status).toBe(403);
+  expect(other.calls.map((c) => c.operation)).toEqual(['Issue']);
+});
+
+test('read gate: joining is allowed for listed candidates (same component, canRead true, or your own)', async () => {
+  for (const [config, description] of [
+    [{ ownership: registry, features: { duplicates: true } }, gated('x text here')],
+    [{ ownership: registry, features: { duplicates: { canRead: () => true } } }, gated('x text here', OTHER, 'other-component')],
+    [{ features: { duplicates: true } }, gated('x text here', '**Reporter:** Example Reporter (reporter@example.com)', 'other-component')],
+  ] as const) {
+    const { app, calls } = setup(config as never, { description });
+    expect((await join(app)).status).toBe(201);
+    expect(calls.map((c) => c.operation)).toContain('AddComment');
+  }
+});
+
+// ---- 0.3.x areas back-compat ----
+
+const legacy = { areas: ['CRM', 'Pharmacy'], linear: { ...linear, assigneeByArea: { CRM: 'user-crm' } } };
+const warned = () => { const events: string[] = []; return { events, logger: { warn: (e: string) => events.push(e), error() {} } }; };
+
+test('areas without a registry keep the 0.3.x behavior end to end, with one deprecation warning', async () => {
+  const w = warned();
+  const { app, calls } = setup({ ...legacy, logger: w.logger });
+  expect((await (await app.fetch(new Request(baseUrl + '/config'))).json()).areas).toEqual(['CRM', 'Pharmacy']);
+  expect((await app.handleReport(post({ ...report }))).status).toBe(422);
+  expect((await app.handleReport(post({ ...report, area: 'Nope' }))).status).toBe(422);
+  expect((await app.handleReport(post({ ...report, area: 'CRM' }))).status).toBe(201);
+  const input = (calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: Record<string, string> } }).variables.input;
+  expect(input.assigneeId).toBe('user-crm');
+  expect(input.title).toContain('CRM: ');
+  expect(input.description).toContain('**Area:** CRM');
+  expect(JSON.stringify(calls.find((c) => c.url.href === slackApi + '/chat.postMessage')?.body)).toContain('P2: CRM');
+  expect(w.events.filter((e) => e === 'deprecated_areas')).toHaveLength(1);
+});
+
+test('with a registry, areas and assigneeByArea are ignored with the warning', async () => {
+  const w = warned();
+  const { app, calls } = setup({ ...legacy, ownership: registry, logger: w.logger }, { users: [{ id: 'user-t', email: null, active: true }] });
+  expect((await (await app.fetch(new Request(baseUrl + '/config'))).json()).areas).toEqual([]);
+  expect((await app.handleReport(post({ ...report, area: 'CRM' }))).status).toBe(201);
+  const input = (calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: Record<string, string> } }).variables.input;
+  expect(input.assigneeId).not.toBe('user-crm');
+  expect(input.description).not.toContain('**Area:**');
+  expect(w.events.filter((e) => e === 'deprecated_areas')).toHaveLength(1);
 });

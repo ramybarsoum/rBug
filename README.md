@@ -238,7 +238,7 @@ Either destination works alone. With only Slack configured, reports post to Slac
 
 Ownership routing and module options (`features.steps.windowMs`, `features.duplicates.maxCandidates`) are set in code. See [Ownership routing](#ownership-routing) and [Features](#features).
 
-**Areas are gone.** The Area picker, `areas`, `RBUG_AREAS` and `linear.assigneeByArea` no longer do anything. rBug logs a deprecation warning once if they are set, and ignores them. They will be removed in 0.6.0. Describe your app in an ownership registry instead.
+**Areas are deprecated.** `areas`, `RBUG_AREAS` and `linear.assigneeByArea` still work exactly as in 0.3.x when no `ownership` registry is set: the Area picker shows, the area is validated, and the assignee comes from `assigneeByArea`. rBug logs a deprecation warning once. When an `ownership` registry is set, they are ignored (with the same warning). They will be removed in 0.6.0. Describe your app in an ownership registry instead.
 
 ## Ownership routing
 
@@ -329,7 +329,9 @@ createBugApp({
 | `followUps` | off | Linear | The original reporter can add detail and screenshots to a report. It posts to the Linear issue and the Slack thread. Only the signed-in person who filed it is accepted. | A signed reference in the issue description: an HMAC of the issue id and your user id, keyed with your Linear key. It names nobody. Rotating the Linear key stops follow-ups on older issues. |
 | `linearSync` | on when `linear.webhookSecret` is set | `linear.webhookSecret`, Slack | Posts status changes, fixed, closed, reopened and assignee changes to the Slack thread. | The thread location, in the issue description (as before). |
 
-With `steps` off the server refuses a report that includes `evidence` (HTTP 422). With `duplicates` off it refuses `duplicate_of` and `/matches` does not exist. With `followUps` off `/follow-up` does not exist. The match list shows other people's open report text to any signed-in reporter, so turn `duplicates` on only if everyone who can sign in to your app may see reports in this Linear team.
+With `steps` off the server refuses a report that includes `evidence` (HTTP 422). With `duplicates` off it refuses `duplicate_of` and `/matches` does not exist. With `followUps` off `/follow-up` does not exist. Report text can contain sensitive data, so `/matches` has a read gate. By default a candidate is listed only if it is in the same ownership component as the new report, and it shows only its identifier, status, component name and a generic title ("Open report in Orders list"). No report text, no Linear link. Reports the same person filed (matched by the reporter email in the issue, or by the signed follow-up reference) always show in full. Without an `ownership` registry the default lists only your own reports.
+
+To let people read more, pass `features.duplicates.canRead(reporter, { issueId, componentId, reporterEmail })`. It returns true to show a candidate in full and false to hide it. If it throws, the candidate is hidden. The same check runs again when someone joins a candidate with `duplicate_of`, so a hidden or unreadable issue is refused with HTTP 403 even if its id is guessed.
 
 ## What leaves your app
 
