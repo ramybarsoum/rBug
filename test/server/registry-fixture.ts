@@ -11,7 +11,11 @@ export const registry: OwnershipRegistry = {
   components: [{
     id: 'concierge-requests',
     name: 'Concierge requests',
-    match: { routes: ['/concierge/**'], endpoints: ['GET /api/concierge/requests*'] },
+    match: {
+      routes: ['/concierge/**'],
+      endpoints: ['GET /api/concierge/requests*', 'POST /api/concierge/requests*'],
+      sources: ['src/features/concierge/**'],
+    },
     owners: { frontend: 'web-frontend', backend: 'platform-backend' },
   }],
 };
