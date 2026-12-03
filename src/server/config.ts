@@ -28,6 +28,10 @@ export interface FeaturesConfig {
      * ownership component and show only identifier, status, component and a generic title. Reports the
      * reporter filed themselves are always readable.
      */
+    /** Candidates kept in the in-memory summary cache (default 500). */
+    summaryCacheSize?: number;
+    /** Write a generated title back to Linear for vague titles. Needs `openai`. Default false. */
+    rewriteVagueTitles?: boolean;
     canRead?: (reporter: Reporter, candidate: DuplicateCandidate) => boolean | Promise<boolean>;
   };
   /** Let the original reporter add detail to a report. Needs Linear. Default off. */

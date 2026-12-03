@@ -14,6 +14,10 @@ export interface MatchCandidate {
   state: string;
   /** Same page or component as the new report. These are listed first. */
   same_page: boolean;
+  /** One plain line about what the report is about. Null for redacted candidates and clear titles. */
+  summary: string | null;
+  /** Whether "same problem" may be offered: only for candidates the reporter can read in full. */
+  joinable: boolean;
   /** Component id from the ranking, replaced by the component name in responses. */
   component: string | null;
   /** True when the text was withheld because the reporter may not read it. */
@@ -69,7 +73,7 @@ export function whatHappened(issue: Pick<LinearIssue, 'description' | 'title'>):
   ).slice(0, 180);
 }
 
-const ISSUE_FIELDS = 'id identifier title url description state { name type } team { id }';
+const ISSUE_FIELDS = 'id identifier title url description state { name type } team { id } updatedAt';
 const OPEN = { type: { nin: ['completed', 'canceled'] } };
 
 /** Whether an issue may be offered or joined: rBug's own, in this team, and still open. */
@@ -147,12 +151,14 @@ export async function findSimilarIssues(ctx: LinearCtx, o: FindOptions): Promise
       out.push({
         id: issue.id,
         identifier: issue.identifier,
-        title: whatHappened(issue),
+        title: issue.title,
         url: issue.url,
         state: issue.state.name,
         same_page: samePageGroup,
         component: issueComponentId(issue.description),
         redacted: false,
+        summary: null,
+        joinable: true,
         issue,
       });
     }

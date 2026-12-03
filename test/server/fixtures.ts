@@ -46,6 +46,8 @@ interface ServiceOptions {
   samePage?: unknown[];
   search?: unknown[];
   assignee?: { email: string | null; name?: string } | null;
+  /** Reply to title and summary requests: text, or 'fail' for a provider error. */
+  titleReply?: string | 'fail';
 }
 
 export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOptions = {}) {
@@ -82,6 +84,8 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
                     },
                   },
                 });
+          case 'UpdateIssueTitle':
+            return Response.json({ data: { issueUpdate: { success: true } } });
           case 'AddComment':
             return Response.json({ data: { commentCreate: { success: true } } });
           case 'SamePageIssues':
@@ -122,6 +126,10 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
       case slackApi + '/files.completeUploadExternal':
         return Response.json({ ok: true });
       case openaiApi:
+        if (/^Write a/.test(body.messages?.[0]?.content ?? '')) {
+          if (options.titleReply === undefined || options.titleReply === 'fail') return Response.json({}, { status: 503 });
+          return Response.json({ choices: [{ message: { content: options.titleReply } }] });
+        }
         return Response.json({
           choices: [{ message: { content: JSON.stringify({ clearVisualBug: true, description: draftDescription }) } }],
         });

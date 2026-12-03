@@ -24,6 +24,7 @@ import {
   createIssue,
   getIssue,
   updateDescription,
+  updateTitle,
   uploadScreenshot,
   type LinearCtx,
   type LinearIssue,
@@ -37,6 +38,13 @@ import {
   type OwnershipRegistry,
 } from './ownership.js';
 import { routeOwner } from './route-owner.js';
+import {
+  firstSentence,
+  generatePhrase,
+  isVagueTitle,
+  SummaryCache,
+  type TitleModel,
+} from './titles.js';
 import {
   isSlackUserId,
   lookupUserByEmail,
@@ -206,6 +214,10 @@ export function createBugApp(config: BugAppConfig): BugApp {
   const directory = linear && ownership ? createUserDirectory(linear) : null;
   const recentDrafts = new Map<string, number>();
   const recentFollowUps = new Map<string, number>();
+  const titleModel: TitleModel | null = config.openai
+    ? { apiKey: config.openai.apiKey, model: config.openai.model ?? 'gpt-4.1-mini', appName, fetch: doFetch }
+    : null;
+  const summaries = new SummaryCache(features.duplicates ? features.duplicates.summaryCacheSize : 1);
 
   // 0.3.x back-compat: without a registry, areas and assigneeByArea keep working. With one, they are ignored.
   const hasLegacy = (config.areas?.length ?? 0) > 0 || !!config.linear?.assigneeByArea;
@@ -366,6 +378,33 @@ export function createBugApp(config: BugAppConfig): BugApp {
     return componentId && componentId === newComponentId ? 'redacted' : null;
   }
 
+  /** One plain line for a readable candidate. Only vague titles get a generated summary, once per change. */
+  async function summaryFor(issue: LinearIssue): Promise<string | null> {
+    const gate = features.duplicates;
+    if (!gate) return null;
+    const own = firstSentence(issue.description?.split('## What happened\n')[1]?.split('\n## ')[0]);
+    if (!titleModel) return own;
+    if (!isVagueTitle(issue.title)) return null;
+    const key = `${issue.id}:${issue.updatedAt ?? ''}`;
+    let phrase = summaries.get(key);
+    if (phrase === undefined) {
+      phrase = await generatePhrase(titleModel, 'summary', { description: own ? issue.description!.split('## What happened\n')[1]!.split('\n## ')[0]!.trim() : issue.title }, 140);
+      summaries.set(key, phrase);
+      if (phrase && gate.rewriteVagueTitles && linear) {
+        const tier = issue.description?.match(/^\*\*Severity:\*\* (P\d)/m)?.[1];
+        const component = issueComponentId(issue.description);
+        const name = ownership?.components.find((c) => c.id === component)?.name;
+        const title = `${tier ? `[${tier}] ` : ''}${name ? `${name}: ` : ''}${phrase}`.slice(0, 120);
+        try {
+          await updateTitle(linear, issue.id, title);
+        } catch {
+          // A failed write-back never affects matching.
+        }
+      }
+    }
+    return phrase ?? own;
+  }
+
   async function handleConfig(request: Request): Promise<Response> {
     if (!(await reporterFor(request))) return json({ error: 'Unauthorized' }, 401);
     const body: BugAppClientConfig = {
@@ -469,6 +508,22 @@ export function createBugApp(config: BugAppConfig): BugApp {
       if (uploaded.failed) errors.push('Linear screenshot upload failed');
       const owner = await decideOwner(request, route, summary, body.what_happened);
 
+      // A clear title from the description and a short evidence summary (never the screenshot).
+      // Any failure keeps today's title, and nothing here can block the report.
+      const label = owner?.routing.componentName ?? (areas.length && area ? area : null);
+      const labelled = `[${body.tier}] ${label ? `${label}: ` : ''}`;
+      let title = `[${body.tier}] ${areas.length && area ? `${area}: ` : ''}${truncate(body.what_happened.trim().split('\n')[0], 80)}`;
+      if (titleModel) {
+        const budget = 90 - labelled.length;
+        const phrase = budget >= 20
+          ? await generatePhrase(titleModel, 'title', {
+              description: [body.what_happened, expected].filter(Boolean).join('\n'),
+              evidence: steps,
+            }, budget)
+          : null;
+        if (phrase) title = `${labelled}${phrase}`;
+      }
+
       description = buildDescription({
         reporterName: reporter.name,
         reporterEmail: reporter.email ?? null,
@@ -486,7 +541,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       try {
         issue = await createIssue(linear, {
           teamId: config.linear.teamId,
-          title: `[${body.tier}] ${areas.length && area ? `${area}: ` : ''}${truncate(body.what_happened.trim().split('\n')[0], 80)}`,
+          title,
           description,
           priority: TIER_PRIORITY[body.tier],
           projectId: owner?.projectId ?? config.linear.projectId,
@@ -618,8 +673,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
       return json({ error: 'That report is closed or unavailable. Send a new report instead.' }, 409);
     }
 
-    // Same gate as /matches, enforced here so a hidden candidate cannot be joined by id.
-    if (!(await readAccess(reporter, target, componentFor(input.route)))) {
+    // Joining needs full read access. Redacted candidates are context only. Enforced here, not just in the UI.
+    if ((await readAccess(reporter, target, componentFor(input.route))) !== 'full') {
       return json({ error: 'You cannot add to that report' }, 403);
     }
 
@@ -700,17 +755,19 @@ export function createBugApp(config: BugAppConfig): BugApp {
         const access = await readAccess(reporter, issue, componentId);
         if (!access) continue;
         const name = ownership?.components.find((c) => c.id === candidate.component)?.name ?? candidate.component;
-        matches.push(
-          access === 'full'
-            ? { ...candidate, component: name }
-            : {
-                ...candidate,
-                component: name,
-                url: null,
-                redacted: true,
-                title: `Open report in ${name ?? 'this component'}`,
-              },
-        );
+        if (access === 'redacted') {
+          matches.push({
+            ...candidate,
+            component: name,
+            url: null,
+            redacted: true,
+            joinable: false,
+            summary: null,
+            title: `Open report in ${name ?? 'this component'}`,
+          });
+        } else {
+          matches.push({ ...candidate, component: name, summary: await summaryFor(issue) });
+        }
       }
       return json({ matches });
     } catch {

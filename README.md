@@ -331,7 +331,16 @@ createBugApp({
 
 With `steps` off the server refuses a report that includes `evidence` (HTTP 422). With `duplicates` off it refuses `duplicate_of` and `/matches` does not exist. With `followUps` off `/follow-up` does not exist. Report text can contain sensitive data, so `/matches` has a read gate. By default a candidate is listed only if it is in the same ownership component as the new report, and it shows only its identifier, status, component name and a generic title ("Open report in Orders list"). No report text, no Linear link. Reports the same person filed (matched by the reporter email in the issue, or by the signed follow-up reference) always show in full. Without an `ownership` registry the default lists only your own reports.
 
-To let people read more, pass `features.duplicates.canRead(reporter, { issueId, componentId, reporterEmail })`. It returns true to show a candidate in full and false to hide it. If it throws, the candidate is hidden. The same check runs again when someone joins a candidate with `duplicate_of`, so a hidden or unreadable issue is refused with HTTP 403 even if its id is guessed.
+To let people read more, pass `features.duplicates.canRead(reporter, { issueId, componentId, reporterEmail })`. It returns true to show a candidate in full and false to hide it. If it throws, the candidate is hidden. "Same problem" is offered only on candidates the reporter can read in full (their own report, or `canRead` returned true). Redacted candidates stay in the list as context and cannot be joined. The same check runs again when someone joins with `duplicate_of`, so a redacted or hidden issue is refused with HTTP 403 even if its id is guessed.
+
+**Titles.** A reporter should understand each readable candidate at a glance.
+
+- With an `openai` key, a new report gets a generated title from the description and the evidence summary (not the screenshot), for example `[P2] Orders list: List stops short of the bottom of the screen`. The `[tier] component:` prefix stays and the title is at most 90 characters. It is one call at temperature 0 with a 5 second timeout. The prompt forbids names, ids, dates of birth, contact details and record numbers, and the output is dropped if it has a run of 4 or more digits, an email, a phone-like number or a link. Any failure keeps the usual title, and a report is never blocked.
+- A readable candidate with a vague title (generic "bug report" wording, or fewer than 5 meaningful words after the prefix) gets a one-line summary generated the same way from its description, cached in memory per issue and last-updated time (`summaryCacheSize`, default 500). Set `rewriteVagueTitles: true` to also write the improved title back to Linear. It is off by default.
+- Without an `openai` key, readable candidates show their title plus the first sentence of the description, up to 140 characters.
+- Redacted candidates never get a summary. They keep "Open report in <component>".
+
+**The report description (and, at creation, a short evidence summary) is sent to the configured OpenAI model** for titles and summaries. If that is not acceptable for your data, leave `openai` unset.
 
 ## What leaves your app
 

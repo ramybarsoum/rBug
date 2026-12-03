@@ -438,10 +438,13 @@ function ReportDialog({ session, close, onSubmitted, className }: {
                   ? <a href={match.url} target="_blank" rel="noopener noreferrer">{match.identifier}</a>
                   : <span>{match.identifier}</span>}
                 <span>{match.title}</span>
+                {match.summary && <small>{match.summary}</small>}
                 <small>{match.state}</small>
-                <button type="button" style={button} disabled={sending} onClick={() => { void send(match.id); }}>
-                  Same problem
-                </button>
+                {match.joinable && (
+                  <button type="button" style={button} disabled={sending} onClick={() => { void send(match.id); }}>
+                    Same problem
+                  </button>
+                )}
               </div>
             ))}
             {error && <div role="alert">{error}</div>}

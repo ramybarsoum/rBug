@@ -23,6 +23,7 @@ export interface LinearIssue {
   assignee: { email: string | null; name?: string | null } | null;
   team?: { id: string } | null;
   project?: { id: string } | null;
+  updatedAt?: string;
 }
 
 export async function linearRequest<T>(
@@ -279,4 +280,15 @@ export function buildFollowUp(f: FollowUpFields): string {
     `## Added detail\n\n${f.detail.trim()}`,
     ...screenshotsSection(f.screenshotUrls),
   ].join('\n\n');
+}
+
+export async function updateTitle(ctx: LinearCtx, issueId: string, title: string): Promise<boolean> {
+  const data = await linearRequest<{ issueUpdate?: { success?: boolean } }>(
+    ctx,
+    `mutation UpdateIssueTitle($id: String!, $input: IssueUpdateInput!) {
+      issueUpdate(id: $id, input: $input) { success }
+    }`,
+    { id: issueId, input: { title } },
+  );
+  return !!data.issueUpdate?.success;
 }

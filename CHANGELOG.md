@@ -10,7 +10,8 @@ Feature modules, and the end of areas.
 - `linearSync` is now a named module. It also posts closed, reopened and assignee-change messages.
 - Deprecated areas. Not a breaking change: without an `ownership` registry, `areas`, `RBUG_AREAS` and `linear.assigneeByArea` keep the 0.3.x behavior (Area picker, validation, assignee by area) with a one-time deprecation warning. With a registry they are ignored. Removal is planned for 0.6.0. The setup wizard no longer asks for areas.
 - `GET /config` still returns `areas` (empty unless the legacy picker is active) and now also returns `features`.
-- `duplicates` has a read gate. By default `/matches` lists only same-component candidates with identifier, status, component name and a generic title, and your own reports in full. `features.duplicates.canRead` opens it up. Joining an unreadable candidate returns 403.
+- `duplicates` has a read gate. By default `/matches` lists only same-component candidates with identifier, status, component name and a generic title, and your own reports in full. `features.duplicates.canRead` opens it up. "Same problem" is offered only on candidates the reporter can read in full, and `duplicate_of` on any other returns 403.
+- With an `openai` key, new issues get a generated, PHI-checked title (`[tier] component: ...`, up to 90 characters, never blocking). Readable candidates with vague titles get a cached one-line summary in the dedupe step. `duplicates.rewriteVagueTitles` optionally writes it back to Linear. Without a key, candidates show the title plus the first sentence of the description.
 - Added `yaml` as a dependency.
 
 ## 0.4.0

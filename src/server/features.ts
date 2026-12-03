@@ -5,7 +5,7 @@ type DuplicatesOptions = Exclude<NonNullable<FeaturesConfig['duplicates']>, bool
 
 export interface ResolvedFeatures {
   steps: EvidenceLimits | false;
-  duplicates: { lookbackDays: number; maxCandidates: number; canRead?: DuplicatesOptions['canRead'] } | false;
+  duplicates: { lookbackDays: number; maxCandidates: number; canRead?: DuplicatesOptions['canRead']; summaryCacheSize: number; rewriteVagueTitles: boolean } | false;
   followUps: boolean;
   linearSync: boolean;
 }
@@ -54,7 +54,13 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
       lookbackDays: bounded('features.duplicates.lookbackDays', o.lookbackDays, 30, 1, 365),
       maxCandidates: bounded('features.duplicates.maxCandidates', o.maxCandidates, 3, 1, 10),
       canRead: o.canRead,
+      summaryCacheSize: bounded('features.duplicates.summaryCacheSize', o.summaryCacheSize, 500, 1, 10_000),
+      rewriteVagueTitles: o.rewriteVagueTitles === true,
     };
+  }
+
+  if (typeof f.duplicates === 'object' && f.duplicates.rewriteVagueTitles && !config.openai) {
+    throw new FeatureConfigError('features.duplicates.rewriteVagueTitles needs openai. Set openai.apiKey or turn it off.');
   }
 
   if (f.followUps && !config.linear) {

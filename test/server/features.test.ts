@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { createBugApp } from '../../src/server/index.js';
 import { registry } from './registry-fixture.js';
+import { isVagueTitle } from '../../src/server/titles.js';
 import {
   baseUrl, channelId, issue, linear, post, rbugDescription, reporter, reporterRefFor,
   screenshot, setup, slackApi, threadTs, webhookSecret,
@@ -375,14 +376,17 @@ test('read gate: joining a candidate the reporter cannot read is rejected with 4
   expect((await join(hidden.app)).status).toBe(403);
   expect(hidden.calls.map((c) => c.operation)).toEqual(['Issue']);
 
+  const redacted = setup({ ownership: registry, features: { duplicates: true } }, { description: gated('x text here') });
+  expect((await join(redacted.app)).status).toBe(403);
+  expect(redacted.calls.map((c) => c.operation)).toEqual(['Issue']);
+
   const other = setup({ ownership: registry, features: { duplicates: true } }, { description: gated('x text here', OTHER, 'other-component') });
   expect((await join(other.app)).status).toBe(403);
   expect(other.calls.map((c) => c.operation)).toEqual(['Issue']);
 });
 
-test('read gate: joining is allowed for listed candidates (same component, canRead true, or your own)', async () => {
+test('read gate: joining is allowed only for fully readable candidates (canRead true, or your own)', async () => {
   for (const [config, description] of [
-    [{ ownership: registry, features: { duplicates: true } }, gated('x text here')],
     [{ ownership: registry, features: { duplicates: { canRead: () => true } } }, gated('x text here', OTHER, 'other-component')],
     [{ features: { duplicates: true } }, gated('x text here', '**Reporter:** Example Reporter (reporter@example.com)', 'other-component')],
   ] as const) {
@@ -421,4 +425,155 @@ test('with a registry, areas and assigneeByArea are ignored with the warning', a
   expect(input.assigneeId).not.toBe('user-crm');
   expect(input.description).not.toContain('**Area:**');
   expect(w.events.filter((e) => e === 'deprecated_areas')).toHaveLength(1);
+});
+
+// ---- clear titles ----
+
+const openai = { apiKey: 'sk-example' };
+const openaiCalls = (calls: ReturnType<typeof setup>['calls']) => calls.filter((c) => c.url.origin === 'https://api.openai.com');
+const createdTitle = (calls: ReturnType<typeof setup>['calls']) =>
+  ((calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { title: string } } }).variables.input.title);
+const titled = { ownership: registry, openai };
+const longReport = { ...report, what_happened: 'The requests list stops short of the bottom of the screen' };
+
+test('titles: a clear title keeps the tier and component prefix and stays within 90 characters', async () => {
+  const text = 'Requests list stops short of the bottom of the screen';
+  const { app, calls } = setup(titled, { users: [], titleReply: `"${text}."` });
+  await app.handleReport(post(longReport));
+  expect(createdTitle(calls)).toBe(`[P2] Concierge requests: ${text}`);
+  expect(createdTitle(calls).length).toBeLessThanOrEqual(90);
+  const request = openaiCalls(calls)[0]!.body as { temperature: number; max_completion_tokens: number; messages: Array<{ content: string }> };
+  expect(request).toMatchObject({ temperature: 0, max_completion_tokens: 60 });
+  expect(request.messages[0]!.content).toMatch(/names of people.*dates of birth.*contact details.*record or account numbers/s);
+  expect(JSON.stringify(request)).not.toContain('base64');
+});
+
+test.each([
+  ['a long digit run', 'Patient 123456 list stops short of the screen'],
+  ['an email address', 'List fails for jane@example.org on the page'],
+  ['a phone-like string', 'List fails when calling 555-123-4567 from page'],
+  ['a link', 'List fails at https://example.org/path on the page'],
+])('titles: output with %s is rejected and today\'s title is used', async (_name, reply) => {
+  const { app, calls } = setup(titled, { users: [], titleReply: reply });
+  await app.handleReport(post(longReport));
+  expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+});
+
+test('titles: a provider failure never blocks the report', async () => {
+  const { app, calls } = setup(titled, { users: [], titleReply: 'fail' });
+  const response = await app.handleReport(post(longReport));
+  expect(response.status).toBe(201);
+  expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+});
+
+test('titles: without an openai key no model is called and the title is unchanged', async () => {
+  const { app, calls } = setup({ ownership: registry }, { users: [] });
+  await app.handleReport(post(longReport));
+  expect(openaiCalls(calls)).toEqual([]);
+  expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+});
+
+test.each([
+  ['[P2] Concierge bug report', true],
+  ['[P1] bug report', true],
+  ['[P2] Concierge: it is broken', true],
+  ['[P2] The list is cut off', true],
+  ['[P2] Concierge: Requests list stops short of the bottom of the screen', false],
+  ['[P3] Save button shows an error after editing the profile name', false],
+] as const)('vague title detection: %s is vague=%s', (title, vague) => {
+  expect(isVagueTitle(title)).toBe(vague);
+});
+
+const vagueIssue = (id: string, title: string, description: string, updatedAt = '2026-01-01T00:00:00Z') =>
+  candidate(id, 'concierge list cut off narrow', { title, description, updatedAt });
+const own = '**Reporter:** Example Reporter (reporter@example.com)';
+const mine = gated('The concierge list is cut off on a narrow screen. More words follow here.', own);
+const canAll = { ownership: registry, openai, features: { duplicates: { canRead: () => true } } };
+
+test('summaries: a readable vague candidate gets a generated one-line summary, once per change (cache)', async () => {
+  const reply = 'Concierge requests list is cut off on narrow screens';
+  const { app, calls } = setup(canAll, { titleReply: reply, samePage: [vagueIssue('1', '[P2] Concierge bug report', mine)] });
+  const first = (await (await ask(app)).json()).matches[0];
+  expect(first).toMatchObject({ title: '[P2] Concierge bug report', summary: reply, joinable: true });
+  await ask(app);
+  expect(openaiCalls(calls)).toHaveLength(1);
+});
+
+test('summaries: a changed issue (new updatedAt) is summarized again', async () => {
+  const issues = [vagueIssue('1', '[P2] Concierge bug report', mine, 'v1')];
+  const { app, calls } = setup(canAll, { titleReply: 'Summary text for the changed issue', samePage: issues });
+  await ask(app);
+  await ask(app);
+  expect(openaiCalls(calls)).toHaveLength(1);
+  issues[0] = vagueIssue('1', '[P2] Concierge bug report', mine, 'v2');
+  await ask(app);
+  expect(openaiCalls(calls)).toHaveLength(2);
+});
+
+test('summaries: a clear title gets no summary and no model call', async () => {
+  const { app, calls } = setup(canAll, { titleReply: 'unused summary text here', samePage: [
+    vagueIssue('1', '[P2] Concierge: Requests list stops short of the bottom of the screen', mine),
+  ] });
+  expect((await (await ask(app)).json()).matches[0].summary).toBeNull();
+  expect(openaiCalls(calls)).toEqual([]);
+});
+
+test('summaries: unsafe or failed summaries fall back to the first sentence of the description', async () => {
+  for (const titleReply of ['Call 555-123-4567 about the list', 'fail'] as const) {
+    const { app } = setup(canAll, { titleReply, samePage: [vagueIssue('1', '[P2] Concierge bug report', mine)] });
+    expect((await (await ask(app)).json()).matches[0].summary).toBe('The concierge list is cut off on a narrow screen.');
+  }
+});
+
+test('summaries: without a key readable candidates show the title and the first sentence, up to 140 characters', async () => {
+  const long = `${'The concierge list is cut off '.repeat(8)}on a narrow screen.`;
+  const { app, calls } = setup({ ownership: registry, features: { duplicates: { canRead: () => true } } }, {
+    samePage: [vagueIssue('1', '[P2] Concierge bug report', gated(long, own))],
+  });
+  const match = (await (await ask(app)).json()).matches[0];
+  expect(match.title).toBe('[P2] Concierge bug report');
+  expect(match.summary.length).toBeLessThanOrEqual(140);
+  expect(match.summary.endsWith('…')).toBe(true);
+  expect(openaiCalls(calls)).toEqual([]);
+});
+
+test('summaries: redacted candidates never get a summary or a model call, and cannot be joined', async () => {
+  const { app, calls } = setup({ ownership: registry, openai, features: { duplicates: true } }, {
+    titleReply: 'should never be requested for this one',
+    samePage: [vagueIssue('1', '[P2] Concierge bug report', gated('Secret wording about a person here'))],
+  });
+  const body = await (await ask(app)).json();
+  expect(body.matches[0]).toMatchObject({ redacted: true, joinable: false, summary: null, title: 'Open report in Concierge requests' });
+  expect(JSON.stringify(body)).not.toContain('Secret wording');
+  expect(openaiCalls(calls)).toEqual([]);
+});
+
+test('summaries: vague titles are written back to Linear only when rewriteVagueTitles is on', async () => {
+  const reply = 'Concierge requests list is cut off on narrow screens';
+  const off = setup(canAll, { titleReply: reply, samePage: [vagueIssue('1', '[P2] Concierge bug report', mine)] });
+  await ask(off.app);
+  expect(off.calls.some((c) => c.operation === 'UpdateIssueTitle')).toBe(false);
+
+  const on = setup({ ...canAll, features: { duplicates: { canRead: () => true, rewriteVagueTitles: true } } }, {
+    titleReply: reply, samePage: [vagueIssue('1', '[P2] Concierge bug report', mine)],
+  });
+  await ask(on.app);
+  const write = on.calls.find((c) => c.operation === 'UpdateIssueTitle')?.body as { variables: { input: { title: string } } };
+  expect(write.variables.input.title).toBe(`[P2] Concierge requests: ${reply}`);
+});
+
+test('rewriteVagueTitles needs an openai key', () => {
+  expect(() => createBugApp({ getReporter, linear, features: { duplicates: { rewriteVagueTitles: true } } })).toThrow('rewriteVagueTitles needs openai');
+});
+
+test('the summary cache evicts the least recently used entry', async () => {
+  const { SummaryCache } = await import('../../src/server/titles.js');
+  const cache = new SummaryCache(2);
+  cache.set('a', 'one');
+  cache.set('b', null);
+  cache.get('a');
+  cache.set('c', 'three');
+  expect(cache.has('b')).toBe(false);
+  expect(cache.get('a')).toBe('one');
+  expect(cache.get('c')).toBe('three');
 });
