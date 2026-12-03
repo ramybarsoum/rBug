@@ -55,5 +55,5 @@ test('RBUG_FEATURES turns modules on by name and rejects unknown names', () => {
   const config = configFromEnv({ ...env, RBUG_FEATURES: 'steps, duplicates ,followUps' });
   expect(config.features).toEqual({ steps: true, duplicates: true, followUps: true });
   expect(configFromEnv(env).features).toBeUndefined();
-  expect(() => configFromEnv({ ...env, RBUG_FEATURES: 'steps,pillars' })).toThrow('unknown feature "pillars"');
+  expect(() => configFromEnv({ ...env, RBUG_FEATURES: 'steps,bogus' })).toThrow('unknown feature "bogus"');
 });
