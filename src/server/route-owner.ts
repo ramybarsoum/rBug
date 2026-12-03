@@ -172,6 +172,13 @@ export function routeOwner(
     layer = clientLayer;
     why = `all requests succeeded, visual report${where}`;
     signals.push('layer:all-ok');
+  } else if (evidence && evidence.errors.length > 0) {
+    // A JS error, but no failed request on this component's endpoints and no frame in its sources.
+    // Production bundles often use content-hash chunk names that match no sources glob, so the page
+    // route is the evidence: a client error on a component's page is a client problem.
+    layer = clientLayer;
+    why = `client error${where}, no failed requests${evidence.failedRequests.length ? ' on its endpoints' : ''}`;
+    signals.push('layer:client-error-route');
   }
 
   // 3. Role from the layer, else the only owner, else triage.

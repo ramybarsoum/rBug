@@ -176,3 +176,41 @@ test('a JS error in a Next.js route-group chunk routes to the concierge frontend
     expect(decision.reason).toContain('JS error in app/(protected)/concierge/page.js:10');
   }
 });
+
+const hashed = (): EvidenceEvent => ({
+  type: 'error', offset_ms: -1000, message_hash: 'abcdef0123456789',
+  frames: [{ file: '_next/static/chunks/4bd1b696-d7a2e1f0c9b83a51.js', line: 1 }],
+});
+
+test('a crash in a content-hash chunk still routes to the page component frontend owner', () => {
+  const decision = routeOwner(registry, summary(nav('/concierge'), request('/api/other', 200), hashed()), { text });
+  expect(decision).toMatchObject({
+    componentId: 'concierge-requests', layer: 'frontend', role: 'web-frontend',
+    reason: 'frontend: client error on /concierge, no failed requests',
+  });
+  expect(decision.signals).toEqual(['component:route', 'layer:client-error-route', 'role:layer-owner']);
+});
+
+test('a crash with no matching frame uses the mobile owner for a native shell that has one', () => {
+  const withMobile = structuredClone(registry);
+  withMobile.roles['mobile-app'] = { primary: 'user-m' };
+  withMobile.components[0]!.owners.mobile = 'mobile-app';
+  const ev = summary(nav('/concierge'), hashed());
+  expect(routeOwner(withMobile, ev, { text, platform: 'native' })).toMatchObject({ layer: 'mobile', role: 'mobile-app' });
+});
+
+test('a crash with a 500 on a matched endpoint still goes to the backend owner', () => {
+  const decision = routeOwner(registry, summary(nav('/concierge'), request('/api/concierge/requests', 500), hashed()), { text });
+  expect(decision).toMatchObject({ layer: 'backend', role: 'platform-backend' });
+  expect(decision.signals).toContain('layer:server-error');
+  expect(decision.signals).not.toContain('layer:client-error-route');
+});
+
+test('a crash on a page whose component has several owners no longer needs triage', () => {
+  const decision = routeOwner(registry, summary(nav('/concierge'), hashed()), { text });
+  expect(decision.role).not.toBe('triage');
+});
+
+test('a crash on an unknown page still goes to triage', () => {
+  expect(routeOwner(registry, summary(nav('/nowhere'), hashed()), { text })).toMatchObject({ componentId: null, role: 'triage' });
+});

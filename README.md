@@ -263,6 +263,7 @@ Then it picks the layer from what happened:
 | A request got no response or HTTP 5xx on one of the component's endpoints | backend |
 | A 4xx other than 401 or 403 on one of the component's endpoints | backend |
 | A JavaScript error with a stack frame in the component's sources | frontend (mobile for a native shell, if the component has a mobile owner) |
+| A JavaScript error with no frame in the component's sources (for example a production content-hash chunk) and no failed request on its endpoints | frontend, found from the page route |
 | Every request succeeded and nothing threw | frontend |
 
 The layer picks the role. If the component has no owner for that layer but exactly one owner, that owner gets it. If it has several, the report goes to your triage role. Anything that matches no component, or ties between two equally specific components, also goes to triage. There is no hardcoded fallback person, and there is no model call.
