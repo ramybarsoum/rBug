@@ -256,3 +256,17 @@ test('a request cancelled with a custom abort reason is not a failure either', a
   expect(capture.snapshot().events.some((e) => e.type === 'request')).toBe(false);
   capture.stop();
 });
+
+test('a request that times out is still recorded as a failure', async () => {
+  const capture = startEvidence();
+  const controller = new AbortController();
+  const reason = Object.assign(new Error('signal timed out'), { name: 'TimeoutError' });
+  fakeFetch.mockImplementationOnce(async () => { throw reason; });
+  controller.abort(reason);
+  await window.fetch('/api/concierge/requests', { signal: controller.signal }).catch(() => undefined);
+  await Promise.resolve();
+  const requests = capture.snapshot().events.filter((e) => e.type === 'request');
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ status: 0 });
+  capture.stop();
+});

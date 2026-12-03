@@ -148,9 +148,11 @@ function install(st: Install) {
     const result = originalFetch.call(this, input, init);
     // A cancelled request is not a failure. Status 0 is kept for real network errors only.
     // controller.abort(reason) rejects with the reason, not an AbortError, so the request's own signal is
-    // checked as well.
+    // checked as well. A timeout (AbortSignal.timeout) is a real failure and is still recorded.
     const signal = init?.signal ?? (isRequest ? input.signal : undefined);
-    result.then((res) => report(res.status), (error) => { if (!isAbort(error) && !signal?.aborted) report(0); });
+    const cancelled = (error: unknown) =>
+      isAbort(error) || (!!signal?.aborted && (signal.reason as { name?: string } | undefined)?.name !== 'TimeoutError');
+    result.then((res) => report(res.status), (error) => { if (!cancelled(error)) report(0); });
     return result;
   };
   win.fetch = patchedFetch;
