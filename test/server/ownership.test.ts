@@ -143,5 +143,5 @@ test('the user directory returns null when Linear is down and nothing is cached'
 
 test('routeWords lists the literal words in route and endpoint globs', async () => {
   const { routeWords } = await import('../../src/server/ownership.js');
-  expect(routeWords(registry)).toEqual(['api', 'concierge', 'requests*']);
+  expect(routeWords(registry)).toEqual(['api', 'concierge', 'requests', 'requestss']);
 });

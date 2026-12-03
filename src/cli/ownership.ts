@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { endpointMatch, globMatch, normalizeRoute } from '../server/glob.js';
-import { loadOwnership, OwnershipError, routeWords } from '../server/ownership.js';
+import { isPartialWildcard, loadOwnership, OwnershipError, routeWords } from '../server/ownership.js';
 import { normalizePath, pathWordSet } from '../shared/normalize.js';
 
 export interface OwnershipCheck {
@@ -27,21 +27,22 @@ export function checkOwnership(registryText: string, routesText?: string): Owner
   const noRoutes = registry.components.filter((c) => !c.match.routes?.length);
   for (const c of noRoutes) lines.push(`warning: component "${c.id}" has no route matcher`);
 
-  // Evidence paths are masked before they are matched. Warn about a glob that its own masked sample
-  // would miss, for example a wildcard segment with a digit ("b1*"), which is always masked.
+  // Evidence paths are masked before they are matched, so a glob must be written in words that survive.
   const words = pathWordSet(routeWords(registry));
   const sample = (glob: string) => glob.replace(/\*+/g, 'x').replace(/\?/g, 'x');
-  for (const c of registry.components) {
-    for (const glob of c.match.routes ?? []) {
-      if (!globMatch(glob, normalizePath(sample(glob), words))) {
-        lines.push(`warning: component "${c.id}" route ${glob} can never match after id masking`);
-      }
+  const check = (id: string, kind: string, glob: string, path: string, matches: (masked: string) => boolean) => {
+    const partial = path.split('/').filter(isPartialWildcard);
+    if (partial.length > 0) {
+      lines.push(`warning: component "${id}" ${kind} ${glob} uses a partial wildcard (${partial.join(', ')}). Only the word before a trailing * and that word plus "s" are kept, anything else is masked. Use exact words, such as "/orders" and "/orders/*".`);
+    } else if (!matches(normalizePath(sample(path), words))) {
+      lines.push(`warning: component "${id}" ${kind} ${glob} can never match after id masking`);
     }
+  };
+  for (const c of registry.components) {
+    for (const glob of c.match.routes ?? []) check(c.id, 'route', glob, glob, (m) => globMatch(glob, m));
     for (const glob of c.match.endpoints ?? []) {
       const [method, path] = /^\S+\s/.test(glob) ? [glob.split(/\s/)[0]!, glob.replace(/^\S+\s+/, '')] : ['GET', glob];
-      if (!endpointMatch(glob, `${method} ${normalizePath(sample(path), words)}`)) {
-        lines.push(`warning: component "${c.id}" endpoint ${glob} can never match after id masking`);
-      }
+      check(c.id, 'endpoint', glob, path, (m) => endpointMatch(glob, `${method} ${m}`));
     }
   }
 

@@ -421,6 +421,16 @@ export function createBugApp(config: BugAppConfig): BugApp {
     return meta;
   }
 
+  /** The host's per-report gate for generated titles. No hook means yes. A hook that throws means no. */
+  async function titleAllowed(request: Request, body: BugReportBody): Promise<boolean> {
+    if (!features.titleWhen) return true;
+    try {
+      return (await features.titleWhen(request, body)) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** One plain line for a readable candidate. Only vague titles get a generated summary, once per change. */
   async function summaryFor(issue: LinearIssue, meta: IssueMeta | null): Promise<string | null> {
     const gate = features.duplicates;
@@ -559,7 +569,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       const label = owner?.routing.componentName ?? (areas.length && area ? area : null);
       const labelled = `[${body.tier}] ${label ? `${label}: ` : ''}`;
       let title = `[${body.tier}] ${areas.length && area ? `${area}: ` : ''}${truncate(body.what_happened.trim().split('\n')[0], 80)}`;
-      if (titleModel) {
+      if (titleModel && (await titleAllowed(request, body))) {
         const budget = 90 - labelled.length;
         const phrase = budget >= 20
           ? await generatePhrase(titleModel, 'title', {

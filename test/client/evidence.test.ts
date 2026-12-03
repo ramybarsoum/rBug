@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { createCollector, startEvidence } from '../../src/client/evidence.js';
+import { createCollector, evidenceFromError, startEvidence } from '../../src/client/evidence.js';
 import { formatSteps } from '../../src/server/evidence.js';
 
 test('keeps a rolling window and caps the number of events', () => {
@@ -268,5 +268,30 @@ test('a request that times out is still recorded as a failure', async () => {
   const requests = capture.snapshot().events.filter((e) => e.type === 'request');
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ status: 0 });
+  capture.stop();
+});
+
+test('the collector records an error exactly as evidenceFromError describes it, with no events dispatched by the helper', () => {
+  const error = new Error('Boom at row 12');
+  error.stack = 'Error: Boom at row 12\n    at Page (https://app.example/_next/static/chunks/app/(protected)/concierge/page-abc123.js:10:5)';
+  const dispatch = vi.fn();
+  (window as unknown as { dispatchEvent: unknown }).dispatchEvent = dispatch;
+  const capture = startEvidence();
+  const before = count();
+  const expected = evidenceFromError(error);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(count()).toBe(before);
+
+  const event = Object.assign(new (globalThis.ErrorEvent as unknown as new () => object)(), {
+    error, message: 'Uncaught Error: Boom at row 12', filename: 'https://app.example/x.js', lineno: 1,
+  });
+  fire('error', event);
+  const rejected = new Error('Boom at row 98');
+  rejected.stack = error.stack;
+  fire('unhandledrejection', { reason: rejected });
+  const errors = capture.snapshot().events.filter((e) => e.type === 'error');
+  expect(errors).toHaveLength(2);
+  expect(errors[0]).toEqual({ ...expected, offset_ms: errors[0]!.offset_ms });
+  expect(errors[1]).toEqual({ ...expected, offset_ms: errors[1]!.offset_ms });
   capture.stop();
 });

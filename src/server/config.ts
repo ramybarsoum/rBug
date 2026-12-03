@@ -1,3 +1,4 @@
+import type { BugReportBody } from './index.js';
 import type { OwnershipRegistry } from './ownership.js';
 import type { Logger } from './util.js';
 
@@ -40,7 +41,14 @@ export interface FeaturesConfig {
    * clearer issue titles and one-line summaries. Needs `openai`. Default off: an openai key alone only
    * enables screenshot drafts.
    */
-  generatedTitles?: boolean;
+  generatedTitles?: boolean | {
+    /**
+     * Decides per report whether a title is generated, for example to skip automatic crash reports.
+     * Without it, every report gets one. A hook that returns false or throws means no model call and the
+     * usual title. It gates titles at creation only.
+     */
+    when?: (request: Request, body: BugReportBody) => boolean | Promise<boolean>;
+  };
   /** Let the original reporter add detail to a report. Needs Linear. Default off. */
   followUps?: boolean;
   /** Post Linear status changes to the Slack thread. Needs linear.webhookSecret. Default on when the secret is set. */

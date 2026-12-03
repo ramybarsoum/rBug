@@ -3,8 +3,8 @@ import type {
 } from '../server/index.js';
 
 export type { BugAppClientConfig, BugReportBody, BugReportResult, FollowUpBody, MatchCandidate, MatchesBody };
-export { startEvidence } from './evidence.js';
-export type { EvidenceCapture, StartEvidenceOptions } from './evidence.js';
+export { crashEvidence, evidenceFromError, hashMessage, parseFrames, startEvidence } from './evidence.js';
+export type { ErrorEvidenceEvent, EvidenceCapture, StartEvidenceOptions } from './evidence.js';
 export type ReportScreenshot = NonNullable<BugReportBody['screenshots']>[number];
 
 export interface RBugClientOptions {

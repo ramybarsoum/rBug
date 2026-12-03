@@ -9,6 +9,8 @@ export interface ResolvedFeatures {
   followUps: boolean;
   linearSync: boolean;
   generatedTitles: boolean;
+  /** Per-report gate for generated titles. Absent means always. */
+  titleWhen?: NonNullable<Exclude<FeaturesConfig['generatedTitles'], boolean>>['when'];
 }
 
 /** What GET /config tells the widget. Only what is on is usable. */
@@ -77,7 +79,10 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
   }
   const linearSync = f.linearSync ?? !!secret;
 
-  return { steps, duplicates, followUps: !!f.followUps, linearSync, generatedTitles: !!f.generatedTitles };
+  return { steps, duplicates, followUps: !!f.followUps, linearSync,
+    generatedTitles: !!f.generatedTitles,
+    titleWhen: typeof f.generatedTitles === 'object' ? f.generatedTitles.when : undefined,
+  };
 }
 
 export function clientFeatures(features: ResolvedFeatures): ClientFeatures {

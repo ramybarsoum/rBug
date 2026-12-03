@@ -57,12 +57,17 @@ test('the command exits non-zero on errors and zero otherwise', () => {
   expect(runOwnershipCli(['bogus'], (l) => out.push(l))).toBe(1);
 });
 
-test('warns about globs that can never match after id masking', () => {
-  const text = yaml.replace('"/concierge/**"', '"/concierge/**", "/orders/b1*", "/oauth2/**", "/export.csv"')
-    .replace('endpoints: ["GET /api/x"]', 'endpoints: ["GET /api/order*", "GET /api/b2*"]');
+test('warns about every partial wildcard and recommends exact words', () => {
+  const text = yaml.replace('"/concierge/**"', '"/concierge/**", "/orders/b1*", "/oauth2/**", "/export.csv", "/consent*"')
+    .replace('endpoints: ["GET /api/x"]', 'endpoints: ["GET /api/order*", "GET /api/*-detail"]');
   const result = checkOwnership(text);
   expect(result.ok).toBe(true);
-  expect(result.lines).toContain('warning: component "concierge" route /orders/b1* can never match after id masking');
-  expect(result.lines).toContain('warning: component "api-only" endpoint GET /api/b2* can never match after id masking');
-  expect(result.lines.filter((l) => l.includes('never match'))).toHaveLength(2);
+  const partial = result.lines.filter((l) => l.includes('partial wildcard'));
+  expect(partial).toHaveLength(4);
+  expect(partial.join('\n')).toContain('route /orders/b1*');
+  expect(partial.join('\n')).toContain('route /consent*');
+  expect(partial.join('\n')).toContain('endpoint GET /api/order*');
+  expect(partial.join('\n')).toContain('endpoint GET /api/*-detail');
+  expect(partial[0]).toContain('Use exact words');
+  expect(result.lines.filter((l) => l.includes('/oauth2') || l.includes('export.csv'))).toEqual([]);
 });

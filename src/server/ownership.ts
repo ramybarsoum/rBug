@@ -291,10 +291,16 @@ export function resolveRole(
   return { role: registry.triage.role, via: 'unresolved', assigneeId: null };
 }
 
+/** A glob segment with a wildcard mixed into a word, such as "order*" or "*-detail". */
+export function isPartialWildcard(segment: string): boolean {
+  return /[*?]/.test(segment) && !/^\*+$/.test(segment);
+}
+
 /**
  * The path segments evidence may keep: every literal segment of the registry's route and endpoint globs
- * exactly as written (digits, dots and underscores included, "oauth2", "export.csv"), plus segments that
- * contain a partial wildcard ("order*"), which keep any digit-free segment they match. Whole-segment
+ * exactly as written (digits, dots and underscores included, "oauth2", "export.csv"). A trailing wildcard
+ * ("order*") contributes only its prefix and the prefix plus "s" ("order", "orders"), because anything
+ * else it could match may be a token or a name. Other partial wildcards contribute nothing. Whole-segment
  * wildcards add nothing. Everything else in a URL is masked as ":id".
  */
 export function routeWords(registry: OwnershipRegistry): string[] {
@@ -302,7 +308,15 @@ export function routeWords(registry: OwnershipRegistry): string[] {
   const add = (glob: string) => {
     for (const segment of glob.split('/')) {
       if (!segment || /^\*+$/.test(segment) || segment === ':id') continue;
-      words.add(segment.toLowerCase());
+      if (!isPartialWildcard(segment)) {
+        words.add(segment.toLowerCase());
+        continue;
+      }
+      const prefix = /^([^*?]+)\*+$/.exec(segment)?.[1];
+      if (prefix) {
+        words.add(prefix.toLowerCase());
+        words.add(`${prefix.toLowerCase()}s`);
+      }
     }
   };
   for (const c of registry.components) {
