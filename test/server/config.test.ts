@@ -33,14 +33,15 @@ test('routes signed-out GET /config to the authentication gate', async () => {
   expect(calls).toEqual([]);
 });
 
-test('routes signed-in GET /config to the widget configuration', async () => {
-  const { app, calls } = setup({ areas: ['Settings', 'Editor'] });
+test('routes signed-in GET /config to the widget configuration; only linearSync is on, because the secret is set', async () => {
+  const { app, calls } = setup();
   const response = await app.fetch(new Request(baseUrl + '/config'));
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
     tiers: ['P0', 'P1', 'P2', 'P3'],
-    areas: ['Settings', 'Editor'],
+    areas: [],
     draft: false,
+    features: { steps: false, duplicates: false, followUps: false, linearSync: true },
   });
   expect(calls).toEqual([]);
 });
@@ -49,4 +50,11 @@ test('returns 405 on a GET to the base path', async () => {
   const { app, calls } = setup();
   expect((await app.fetch(new Request(baseUrl))).status).toBe(405);
   expect(calls).toEqual([]);
+});
+
+test('RBUG_FEATURES turns modules on by name and rejects unknown names', () => {
+  const config = configFromEnv({ ...env, RBUG_FEATURES: 'steps, duplicates ,followUps' });
+  expect(config.features).toEqual({ steps: true, duplicates: true, followUps: true });
+  expect(configFromEnv(env).features).toBeUndefined();
+  expect(() => configFromEnv({ ...env, RBUG_FEATURES: 'steps,bogus' })).toThrow('unknown feature "bogus"');
 });

@@ -1,6 +1,10 @@
-import type { BugAppClientConfig, BugReportBody, BugReportResult } from '../server/index.js';
+import type {
+  BugAppClientConfig, BugReportBody, BugReportResult, FollowUpBody, MatchCandidate, MatchesBody,
+} from '../server/index.js';
 
-export type { BugAppClientConfig, BugReportBody, BugReportResult };
+export type { BugAppClientConfig, BugReportBody, BugReportResult, FollowUpBody, MatchCandidate, MatchesBody };
+export { startEvidence } from './evidence.js';
+export type { EvidenceCapture, StartEvidenceOptions } from './evidence.js';
 export type ReportScreenshot = NonNullable<BugReportBody['screenshots']>[number];
 
 export interface RBugClientOptions {
@@ -37,7 +41,9 @@ export function createRBugClient({
     });
     const result = await response.json().catch(() => null);
     if (response.status !== status || !result || typeof result !== 'object') {
-      const fallback = path ? 'Could not load rBug settings.' : 'Could not send report. Try again.';
+      const fallback = path === '/matches' ? 'Could not check for similar reports.'
+        : path === '/follow-up' ? 'Could not send details. Try again.'
+        : path ? 'Could not load rBug settings.' : 'Could not send report. Try again.';
       throw new RBugRequestError(typeof result?.error === 'string' ? result.error : fallback, response.status);
     }
     return result;
@@ -53,6 +59,15 @@ export function createRBugClient({
     },
     async submit(report: BugReportBody, signal?: AbortSignal): Promise<BugReportResult> {
       return request('', 201, report, signal);
+    },
+    /** Open issues that look like this report. Only call when config.features.duplicates is on. */
+    async matches(input: MatchesBody, signal?: AbortSignal): Promise<MatchCandidate[]> {
+      const result = await request('/matches', 200, input, signal);
+      return Array.isArray(result.matches) ? (result.matches as MatchCandidate[]) : [];
+    },
+    /** Adds detail to a report you filed. Only call when config.features.followUps is on. */
+    async followUp(input: FollowUpBody, signal?: AbortSignal): Promise<BugReportResult> {
+      return request('/follow-up', 201, input, signal);
     },
   };
 }

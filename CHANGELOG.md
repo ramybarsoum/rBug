@@ -1,0 +1,39 @@
+# Changelog
+
+## 0.5.0
+
+Security and correctness fixes found in review:
+
+- Thread, reporter and component metadata is now one signed block at the end of the issue (`## rBug metadata`, HMAC keyed with the Linear key and issue id). Only a verified block is used, report text that looks like a marker is escaped, and the webhook and follow-ups ignore issues without a valid block. Issues created by earlier versions have an unsigned block and are no longer synced to Slack.
+- Duplicate matching no longer leaks report text. Non-readable issues are listed by component and page only (capped at 3), never scored or filtered by text. `/matches` has a per-reporter token bucket. Authorship is proved only by the signed reference, which is now stored whenever `duplicates` or `followUps` is on. `canRead` receives the email as `unverifiedReporterEmail`. All not-joinable cases return one 403.
+- Generated titles and summaries are a separate opt-in, `features.generatedTitles` (needs `openai`). Upgrading with an openai key set for drafts sends nothing new. `rewriteVagueTitles` needs it. The README states the PHI limits and the BAA requirement.
+- Path masking: any segment that is not plainly a word becomes `:id`, and with a registry unknown words are masked too. Routing reasons use the masked route.
+- Cancelled fetch and XHR requests are no longer recorded as failures. Removing the collector no longer clobbers wrappers installed after it.
+- The component for a report uses the most recent failed request, and an unrelated endpoint no longer overrides the page's component.
+- Linear webhook deliveries are handled once, keyed on the body signature (the unsigned `linear-delivery` header is only an extra key).
+- Component ids are validated (`^[a-z0-9][a-z0-9._-]*$`) so the signed block can always be read back.
+- New `signingSecret` (`RBUG_SIGNING_SECRET`, at least 32 bytes) and `previousSigningSecrets` sign and verify the metadata block and reporter reference, so rotating the Linear key no longer invalidates issues. Without it rBug falls back to the Linear key and warns once. `meta_invalid` is logged when an rBug issue has no valid block.
+- The path allowlist keeps literal glob segments exactly as written and digit-free matches of partial wildcards, so `/oauth2/**`, `/export.csv` and `GET /api/order*` still match. `rbug ownership check` warns about globs that cannot match after masking.
+- A nonexistent issue id on `duplicate_of` or a follow-up answers 403 like any unusable issue. Requests cancelled with a custom abort reason are not recorded as failures.
+
+Feature modules, and the end of areas.
+
+- Added `features` config. `steps`, `duplicates`, `followUps` and `linearSync` are each opt-in, do nothing when off, and fail startup with a clear message when a prerequisite is missing. `GET /config` returns the enabled set and the widget only shows what is on. `RBUG_FEATURES` turns modules on from the environment.
+- `duplicates`: `POST /matches` returns up to N open Linear issues (same page or component first, then Linear search). "Same problem" comments on the issue and posts "Also reported:" in its Slack thread instead of creating a new issue (`duplicate_of` on the report).
+- `followUps`: `POST /follow-up` lets the original reporter add detail and screenshots to a report. Identity is a signed reference stored in the issue description.
+- `linearSync` is now a named module. It also posts closed, reopened and assignee-change messages.
+- Deprecated areas. Not a breaking change: without an `ownership` registry, `areas`, `RBUG_AREAS` and `linear.assigneeByArea` keep the 0.3.x behavior (Area picker, validation, assignee by area) with a one-time deprecation warning. With a registry they are ignored. Removal is planned for 0.6.0. The setup wizard no longer asks for areas.
+- `GET /config` still returns `areas` (empty unless the legacy picker is active) and now also returns `features`.
+- `duplicates` has a read gate. By default `/matches` lists only same-component candidates with identifier, status, component name and a generic title, and your own reports in full. `features.duplicates.canRead` opens it up. "Same problem" is offered only on candidates the reporter can read in full, and `duplicate_of` on any other returns 403.
+- With an `openai` key, new issues get a generated, PHI-checked title (`[tier] component: ...`, up to 90 characters, never blocking). Readable candidates with vague titles get a cached one-line summary in the dedupe step. `duplicates.rewriteVagueTitles` optionally writes it back to Linear. Without a key, candidates show the title plus the first sentence of the description.
+- Added `yaml` as a dependency.
+
+## 0.4.0
+
+Ownership routing.
+
+- Added a versioned ownership registry (`ownership` config, `loadOwnership`) with roles, backups and a triage role. Reports are routed by evidence (error stack frames, failed requests, page route) and the layer that failed, with an explicit fallback to the triage role. No keyword matching and no model call.
+- Added `rbug ownership check <file> [--routes <file>]` for CI.
+- Added evidence capture (the `steps` module in 0.5.0): a rolling 60 second window of page changes, request outcomes, errors and interaction counts, with ids, queries and element text kept out. Linear gets the full readable list, Slack gets at most 8 lines.
+- Steps stay chronological. Failing steps are marked `FAILED`, and a `Failed: GET /x → 500 (x2)` summary sits above the numbered list (and at the top of the Slack excerpt).
+- Added a `## Routing` section to the Linear issue and the routing reason to the Slack post.

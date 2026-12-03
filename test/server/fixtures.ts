@@ -38,6 +38,16 @@ interface ServiceOptions {
   rejectDestinations?: boolean;
   description?: string;
   state?: { name: string; type: string };
+  /** Linear users returned by the `Users` query. */
+  users?: Array<{ id: string; email: string | null; active: boolean }>;
+  /** Make the `Users` query fail. */
+  usersFail?: boolean;
+  /** Issues returned by the same-page query and by Linear search. */
+  samePage?: unknown[];
+  search?: unknown[];
+  assignee?: { email: string | null; name?: string } | null;
+  /** Reply to title and summary requests: text, or 'fail' for a provider error. */
+  titleReply?: string | 'fail';
 }
 
 export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOptions = {}) {
@@ -63,15 +73,37 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
               : Response.json({ data: { issueCreate: { success: true, issue } } });
           case 'UpdateIssue':
             return Response.json({ data: { issueUpdate: { success: true } } });
+          case 'Users':
+            return options.usersFail
+              ? Response.json({}, { status: 503 })
+              : Response.json({
+                  data: {
+                    users: {
+                      nodes: options.users ?? [{ id: 'user-a', email: 'dev@example.com', active: true }],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                });
+          case 'UpdateIssueTitle':
+            return Response.json({ data: { issueUpdate: { success: true } } });
+          case 'AddComment':
+            return Response.json({ data: { commentCreate: { success: true } } });
+          case 'SamePageIssues':
+            return Response.json({ data: { issues: { nodes: ((options.samePage ?? []) as Array<{ id: string; description?: string }>).map(signNode) } } });
+          case 'SimilarIssues':
+            return Response.json({ data: { searchIssues: { nodes: ((options.search ?? []) as Array<{ id: string; description?: string }>).map(signNode) } } });
           case 'Issue':
             return Response.json({
               data: {
-                issue: {
+                issue: signNode({
                   ...issue,
+                  ...(options.assignee !== undefined ? { assignee: options.assignee } : {}),
+                  team: { id: linear.teamId },
+                  project: null,
                   title: 'Example issue',
                   description: options.description ?? 'Example issue description',
                   state: options.state ?? { name: 'In progress', type: 'started' },
-                },
+                }),
               },
             });
         }
@@ -94,6 +126,10 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
       case slackApi + '/files.completeUploadExternal':
         return Response.json({ ok: true });
       case openaiApi:
+        if (/^Write a/.test(body.messages?.[0]?.content ?? '')) {
+          if (options.titleReply === undefined || options.titleReply === 'fail') return Response.json({}, { status: 503 });
+          return Response.json({ choices: [{ message: { content: options.titleReply } }] });
+        }
         return Response.json({
           choices: [{ message: { content: JSON.stringify({ clearVisualBug: true, description: draftDescription }) } }],
         });
@@ -111,4 +147,65 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
   });
 
   return { app, calls };
+}
+
+const SIGN = '__SIGN__';
+
+/**
+ * A description shaped like one rBug writes, with a signed metadata block. The signature is a
+ * placeholder that the fake Linear replaces with the real HMAC for the issue it returns, so a test can
+ * build a description before it knows the issue id.
+ */
+export function rbugDescription(extra: string[] = [], options: { thread?: boolean; signed?: boolean } = {}): string {
+  const { thread = true, signed = true } = options;
+  return [
+    '**Reporter:** Example Reporter',
+    '**Severity:** P2',
+    '',
+    '## What happened',
+    '',
+    'The concierge list is cut off on small screens',
+    ...(signed
+      ? [
+          '',
+          '---',
+          '## rBug metadata',
+          ...(thread
+            ? [
+                '**Slack channel:** `' + channelId + '`',
+                '**Slack thread ts:** `' + threadTs + '`',
+                '**Reporter Slack:** `' + reporterSlackId + '`',
+              ]
+            : []),
+          ...extra,
+          '**rBug signature:** `' + SIGN + '`',
+        ]
+      : extra),
+  ].join('\n');
+}
+
+import { createHmac } from 'node:crypto';
+
+export function reporterRefFor(issueId: string, reporterId: string): string {
+  return createHmac('sha256', linear.apiKey).update(`reporter:${issueId}:${reporterId}`).digest('hex');
+}
+
+/** The signature rBug computes for a metadata block, for tests that need a valid or tampered one. */
+export function metaSignature(issueId: string, block: { channel?: string; ts?: string; slack?: string; component?: string; ref?: string }): string {
+  return createHmac('sha256', linear.apiKey)
+    .update(['rbug-meta-v1', issueId, block.channel ?? '', block.ts ?? '', block.slack ?? '', block.component ?? '', block.ref ?? ''].join('|'))
+    .digest('hex');
+}
+
+/** Replaces the placeholder with the signature of the block as written, for the issue id it is returned under. */
+export function signNode<T extends { id: string; description?: string | null }>(node: T): T {
+  if (!node.description?.includes(SIGN)) return node;
+  const at = node.description.lastIndexOf('## rBug metadata');
+  const block = node.description.slice(at);
+  const pick = (label: string) => new RegExp(`^\\*\\*${label}:\\*\\* \`([^\`]+)\``, 'm').exec(block)?.[1];
+  const signature = metaSignature(node.id, {
+    channel: pick('Slack channel'), ts: pick('Slack thread ts'), slack: pick('Reporter Slack'),
+    component: pick('Component'), ref: pick('rBug reporter ref'),
+  });
+  return { ...node, description: node.description.replace(SIGN, signature) };
 }

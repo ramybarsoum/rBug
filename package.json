@@ -1,34 +1,64 @@
 {
   "name": "rbug",
-  "version": "0.3.2",
+  "version": "0.5.0",
   "description": "A report-a-bug button for your web app. Screenshot in, Linear issue and Slack thread out.",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/ramybarsoum/rBug.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ramybarsoum/rBug.git"
+  },
   "author": "Ramy Barsoum",
   "type": "module",
-  "bin": { "rbug": "dist/cli/setup.js" },
-  "exports": {
-    "./server": { "types": "./dist/server/index.d.ts", "default": "./dist/server/index.js" },
-    "./icon.png": "./assets/rBug.png",
-    "./client": { "types": "./dist/client/index.d.ts", "default": "./dist/client/index.js" },
-    "./react": { "types": "./dist/react/index.d.ts", "default": "./dist/react/index.js" }
+  "bin": {
+    "rbug": "dist/cli/setup.js"
   },
-  "files": ["dist", "assets/rBug.png", "README.md", "LICENSE"],
+  "exports": {
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
+    },
+    "./icon.png": "./assets/rBug.png",
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "default": "./dist/react/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "assets/rBug.png",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run && node --test test/worker/slack-oauth.contract.mjs",
     "prepare": "npm run build"
   },
-  "dependencies": { "html-to-image": "^1.11.11" },
-  "peerDependencies": { "react": ">=18" },
-  "peerDependenciesMeta": { "react": { "optional": true } },
+  "dependencies": {
+    "html-to-image": "^1.11.11",
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/react": "^18.3.0",
     "react": "^18.3.1",
     "typescript": "^5.6.0",
-    "vitest": "^2.1.0"
+    "vitest": "^4.1.12"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

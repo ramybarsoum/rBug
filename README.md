@@ -91,7 +91,7 @@ const bugApp = createBugApp({
 });
 ```
 
-Then mount it on one base path. It handles four routes under that path: the report itself, `/config`, `/draft` and `/linear-webhook`.
+Then mount it on one base path. It handles these routes under that path: the report itself, `/config`, `/draft`, `/matches`, `/follow-up` and `/linear-webhook`. `/matches` and `/follow-up` only answer when their [feature](#features) is on.
 
 **Hono**
 
@@ -161,10 +161,9 @@ For Vue, Svelte, plain JavaScript, or a fully custom React form, use the fronten
 import { createRBugClient } from 'rbug/client';
 
 const rbug = createRBugClient();
-const config = await rbug.getConfig(); // Offer config.tiers and config.areas in your form.
+const config = await rbug.getConfig(); // Offer config.tiers in your form. config.features lists the modules that are on.
 const result = await rbug.submit({
   tier: config.tiers.includes('P2') ? 'P2' : config.tiers[0] ?? 'P2',
-  area: config.areas[0],
   what_happened: 'The export button returned an error.',
 });
 
@@ -174,6 +173,12 @@ if (result.partial_error) {
 ```
 
 Call `draft(screenshot)` with a PNG attachment if `config.draft` is enabled. Show API errors and let the user correct the form before retrying. Native apps can call the same HTTP API below.
+
+Modules add three more calls, each only when `config.features` says it is on:
+
+- `config.features.steps`: call `startEvidence({ ...config.features.steps, ignorePath: '/api/bug-report' })` when your UI mounts, then send `capture.snapshot()` as `evidence` with the report and call `capture.clear()` after. Call `capture.stop()` on unmount to restore `fetch` and `XMLHttpRequest`.
+- `config.features.duplicates`: call `matches({ route: location.pathname, description })` before submitting. To join one, pass its `id` as `duplicate_of` to `submit`.
+- `config.features.followUps`: call `followUp({ issue: result.linear_issue_id, detail, screenshots })` after submitting.
 
 ## Add reporting to a desktop or mobile app
 
@@ -202,9 +207,21 @@ Optionally include `screenshots`, an array of objects with `filename`, `mime` an
 
 ## Status sync
 
-To get Linear status changes back into the Slack thread, Linear needs to reach your app. `setup` can create the webhook for you if your key has admin rights. Otherwise create one by hand in Linear (Settings → Administration → API → Webhooks) pointing at `https://your-app/api/bug-report/linear-webhook`, with resource type Issues, and put its signing secret in `RBUG_LINEAR_WEBHOOK_SECRET`.
+This is the `linearSync` [feature](#features). To get Linear changes back into the Slack thread, Linear needs to reach your app. `setup` can create the webhook for you if your key has admin rights. Otherwise create one by hand in Linear (Settings → Administration → API → Webhooks) pointing at `https://your-app/api/bug-report/linear-webhook`, with resource type Issues, and put its signing secret in `RBUG_LINEAR_WEBHOOK_SECRET`.
 
-The thread location is stored in the Linear issue description under a "Slack thread sync" heading. Don't delete that block, or replies stop.
+The thread gets a message when the status changes, when an issue is fixed (the reporter is mentioned), closed without a fix, or reopened, and when the assignee changes.
+
+The thread location is stored in a signed `## rBug metadata` block at the end of the Linear issue description. The signature is an HMAC keyed with `signingSecret` (falling back to your Linear API key, with a startup warning) and the issue id, and only a block that verifies is used, so text in a report or an edited description cannot send replies somewhere else. Don't edit or delete that block, or replies stop. Issues created by 0.4 and earlier have an unsigned block, so they are ignored. A webhook delivery is handled once: repeats of the same delivery are dropped.
+
+### Signing secret and rotation
+
+Set `signingSecret` (`RBUG_SIGNING_SECRET`) to a random value of at least 32 bytes, kept separate from your Linear key. It signs the metadata block and the reporter reference. To rotate it:
+
+1. Generate a new secret.
+2. Set `signingSecret` to the new value and `previousSigningSecrets` (`RBUG_PREVIOUS_SIGNING_SECRETS`) to the old one. Old issues keep verifying, new issues are signed with the new secret.
+3. When the issues created under the old secret are no longer open, drop it from `previousSigningSecrets`.
+
+If you start from the Linear-key fallback, put the old Linear key in `previousSigningSecrets` the first time you set a secret. A `meta_invalid` warning in your logs (it names the issue, never its text) means an rBug issue has no block that verifies, usually a missing previous secret.
 
 ## Configuration
 
@@ -221,15 +238,125 @@ The thread location is stored in the Linear issue description under a "Slack thr
 | `RBUG_SLACK_BOT_TOKEN` | for Slack | Bot token, starts with `xoxb-` |
 | `RBUG_SLACK_CHANNEL_ID` | for Slack | Channel that receives reports |
 | `RBUG_SLACK_WORKSPACE_URL` | no | Adds a thread link to the Linear issue |
-| `RBUG_OPENAI_API_KEY` | no | Turns on screenshot drafts |
+| `RBUG_OPENAI_API_KEY` | no | Turns on screenshot drafts only. Titles and summaries need the separate `generatedTitles` feature |
 | `RBUG_OPENAI_MODEL` | no | Defaults to `gpt-4.1-mini` |
 | `RBUG_NAME` | no | Your app's name, used in the draft prompt |
-| `RBUG_AREAS` | no | Comma-separated product areas to pick from |
+| `RBUG_FEATURES` | no | Comma-separated modules to turn on: `steps`, `duplicates`, `followUps`, `linearSync`, `generatedTitles` |
+| `RBUG_SIGNING_SECRET` | recommended | At least 32 bytes (`openssl rand -hex 32`). Signs the metadata block and reporter reference in Linear issues. Without it rBug uses the Linear API key and warns at startup |
+| `RBUG_PREVIOUS_SIGNING_SECRETS` | no | Comma-separated older secrets, accepted for verification only |
 | `RBUG_ALLOWED_ORIGINS` | no | Comma-separated origins allowed to post |
 
 Either destination works alone. With only Slack configured, reports post to Slack without an issue. With only Linear, they file an issue without a thread.
 
-To route areas to owners, pass `linear.assigneeByArea` in code: a map of area name to Linear user id.
+Ownership routing and module options (`features.steps.windowMs`, `features.duplicates.maxCandidates`) are set in code. See [Ownership routing](#ownership-routing) and [Features](#features).
+
+**Areas are deprecated.** `areas`, `RBUG_AREAS` and `linear.assigneeByArea` still work exactly as in 0.3.x when no `ownership` registry is set: the Area picker shows, the area is validated, and the assignee comes from `assigneeByArea`. rBug logs a deprecation warning once. When an `ownership` registry is set, they are ignored (with the same warning). They will be removed in 0.6.0. Describe your app in an ownership registry instead.
+
+## Ownership routing
+
+rBug picks an assignee from evidence, not from a dropdown and not from keywords in the report. You describe who owns what in a versioned registry. rBug matches the report against it: error stack frames, then the first failed request, then the page route.
+
+Then it picks the layer from what happened:
+
+| Evidence | Layer |
+|---|---|
+| A request got no response or HTTP 5xx on one of the component's endpoints | backend |
+| A 4xx other than 401 or 403 on one of the component's endpoints | backend |
+| A JavaScript error with a stack frame in the component's sources | frontend (mobile for a native shell, if the component has a mobile owner) |
+| Every request succeeded and nothing threw | frontend |
+
+The layer picks the role. If the component has no owner for that layer but exactly one owner, that owner gets it. If it has several, the report goes to your triage role. Anything that matches no component, or ties between two equally specific components, also goes to triage. There is no hardcoded fallback person, and there is no model call.
+
+The issue gets a `## Routing` section (component, layer, assignee as `<Linear name> (role: <role>)`, reason, signals) and Slack shows the reason under the assigned engineer.
+
+```yaml
+# ownership.yaml
+version: 1
+roles:
+  web-frontend: { primary: owner-a@example.com, backup: owner-b@example.com }
+  platform-api: { primary: owner-c@example.com }
+  triage-rotation: { primary: owner-d@example.com }   # change weekly
+triage: { role: triage-rotation }
+components:
+  - id: orders-list
+    name: Orders list
+    linearProjectId: 00000000-0000-0000-0000-000000000000   # optional
+    match:
+      routes: ["/orders/**"]                   # glob on the page pathname
+      endpoints: ["GET /api/orders*"]          # METHOD, then a glob on the normalized path
+      sources: ["src/features/orders/**"]      # glob on stack-frame file paths
+    owners:
+      frontend: web-frontend
+      backend: platform-api
+```
+
+```ts
+import { readFileSync } from 'node:fs';
+import { createBugApp, configFromEnv, loadOwnership } from 'rbug/server';
+
+const bugApp = createBugApp({
+  ...configFromEnv(),
+  ownership: loadOwnership(readFileSync('ownership.yaml', 'utf8')),
+  features: { steps: true }, // gives the router failed requests and errors to work with
+  getReporter,
+});
+```
+
+- A role value is a Linear user id or an email. The primary is used, then the backup if the primary is deactivated in Linear, then the triage role. rBug reads your Linear users once every 10 minutes.
+- Without the `steps` feature the router only has the page route. It can find the component but not the layer, so components with several owners go to triage.
+- The most specific glob wins (the one with the most literal characters). A trailing `/**` also matches the base path.
+- Component ids use lowercase letters, digits, dots, hyphens and underscores (`orders-list`), because they are stored in a signed issue block.
+- `loadOwnership` throws on unknown role references, duplicate component ids, a component with no owners, and a missing triage role. `createBugApp` runs the same check at startup.
+- To tell the router a request came from a native shell, pass `platform: (request) => 'native' | 'web'`.
+
+Check a registry in CI. This exits non-zero on any error:
+
+```sh
+npx rbug ownership check ownership.yaml
+npx rbug ownership check ownership.yaml --routes routes.txt   # newline list of your app's routes
+```
+
+It lists components that have no route matcher (a warning), and with `--routes`, every route no component claims (an error).
+
+## Features
+
+Every module is opt-in through `features` and does nothing when off: no client code runs, no endpoint answers, nothing is stored. The widget reads the enabled set from `GET /config`, so it only shows what is on. Startup fails with a clear message when a module is on without what it needs.
+
+```ts
+createBugApp({
+  ...configFromEnv(),
+  features: {
+    steps: true,                              // or { windowMs: 60_000, maxEvents: 200 }
+    duplicates: { lookbackDays: 30, maxCandidates: 3 },
+    followUps: true,
+    linearSync: true,                         // default on when linear.webhookSecret is set
+  },
+  getReporter,
+});
+```
+
+| Module | Default | Needs | What it does | What it stores |
+|---|---|---|---|---|
+| `steps` | off | nothing | The widget keeps a rolling window (60 s, 200 events) of page changes, request outcomes, JavaScript errors and interaction counts. It sends them with the report, and they become the readable `## Steps` list and the router's evidence. | In the Linear issue and the Slack post: route, `METHOD endpoint` and status and duration, error file and line plus a hash of the message, and counts like "3 clicks". No query strings, bodies, element text or ids. |
+| `duplicates` | off | Linear | Before sending, the widget asks `POST /matches` with the route and description. The server returns up to 3 open issues from the last 30 days: same page or component first, then Linear text search. "Same problem" adds the report as a comment on that issue and posts "Also reported:" in its Slack thread, instead of creating a new issue. | A comment on the existing issue. The signed reporter reference (see `followUps`) is stored on every new report while this is on, because it is how "your own report" is proved. |
+| `followUps` | off | Linear | The original reporter can add detail and screenshots to a report. It posts to the Linear issue and the Slack thread. Only the signed-in person who filed it is accepted. | A signed reference in the issue description: an HMAC of the issue id and your user id, keyed with your Linear key. It names nobody. Rotating the Linear key stops follow-ups on older issues. |
+| `generatedTitles` | off | `openai` | Writes a clearer issue title at creation and a one-line summary of vague candidate titles, using the configured OpenAI model. See [Titles](#features). | The generated title in the Linear issue (and so in Linear notifications and Slack previews). |
+| `linearSync` | on when `linear.webhookSecret` is set | `linear.webhookSecret`, Slack | Posts status changes, fixed, closed, reopened and assignee changes to the Slack thread. | The thread location, in the issue description (as before). |
+
+With `steps` off the server refuses a report that includes `evidence` (HTTP 422). With `duplicates` off it refuses `duplicate_of` and `/matches` does not exist. With `followUps` off `/follow-up` does not exist. Report text can contain sensitive data, so `/matches` has a read gate. By default a candidate is listed only if it is in the same ownership component as the new report, and it shows only its identifier, status, component name and a generic title ("Open report in Orders list"). No report text, no Linear link. Reports the same person filed always show in full. That is proved only by the signed reference rBug stores with the report, never by a name or email written in the issue. Without an `ownership` registry the default lists only your own reports.
+
+Redacted entries are chosen by component and page alone. What other people wrote is never read, scored or filtered for a reporter who may not read it, so a probe description cannot be used to test whether some word appears in someone else's report. They are capped at 3, and each reporter gets a token bucket of 6 lookups plus one more every 10 seconds (HTTP 429 beyond that).
+
+To let people read more, pass `features.duplicates.canRead(reporter, { issueId, componentId, unverifiedReporterEmail })`. The email is read from the issue text, which anyone with Linear access can edit, so treat it as a hint and never as proof. It returns true to show a candidate in full and false to hide it. If it throws, the candidate is hidden. "Same problem" is offered only on candidates the reporter can read in full (their own report, or `canRead` returned true). Redacted candidates stay in the list as context and cannot be joined. The same check runs again when someone joins with `duplicate_of`, so a redacted or hidden issue is refused even if its id is guessed. Every case that cannot be joined (missing or nonexistent, closed, not an rBug issue, not readable) gets the same HTTP 403 and message, and the same goes for a follow-up on an issue that does not exist. Only a real Linear outage is a 502, so the answer never says which issues exist or are open.
+
+**Titles.** A reporter should understand each readable candidate at a glance.
+
+- Titles and summaries are off until you set `features.generatedTitles: true` (it needs `openai`). An `openai` key alone only enables screenshot drafts, so upgrading never starts sending report text to a model. With it on, a new report gets a generated title from the description and the evidence summary (not the screenshot), for example `[P2] Orders list: List stops short of the bottom of the screen`. The `[tier] component:` prefix stays and the title is at most 90 characters. It is one call at temperature 0 with a 5 second timeout. The prompt forbids names, ids, dates of birth, contact details and record numbers, and the output is dropped if it has a run of 4 or more digits, an email, a phone-like number or a link. Any failure keeps the usual title, and a report is never blocked.
+- A readable candidate with a vague title (generic "bug report" wording, or fewer than 5 meaningful words after the prefix) gets a one-line summary generated the same way from its description, cached in memory per issue and last-updated time (`summaryCacheSize`, default 500). Set `rewriteVagueTitles: true` to also write the improved title back to Linear. It is off by default.
+- Without `generatedTitles`, readable candidates show their title plus the first sentence of the description, up to 140 characters.
+- Redacted candidates never get a summary. They keep "Open report in <component>".
+
+**With `generatedTitles` on, the report description (and, at creation, a short evidence summary) is sent to the configured OpenAI model**, and the generated title is written into the Linear issue title, which appears in Linear notifications, search and integrations. The prompt forbids personal data and the output is checked, but the check only catches digit runs, emails, phone-like numbers and links. A name or a date written in words ("March third") can pass it. If your reports can contain protected health information, you need a business associate agreement with the model vendor before you turn `generatedTitles` on, and you should leave it off otherwise. Rewriting existing titles (`rewriteVagueTitles`) additionally needs `generatedTitles`.
 
 ## What leaves your app
 
@@ -238,12 +365,16 @@ Read this before you turn it on.
 - **Screenshots contain whatever is on screen.** They go to Linear and Slack, and to OpenAI if drafts are on. Password fields are excluded from the capture. Nothing else is redacted. If your app shows regulated or sensitive data, decide whether those three places are allowed to hold it, and leave drafts off if OpenAI isn't.
 - **The reporter's name and email** go into the Linear issue and the Slack post.
 - **The page URL and browser string** go into both.
+- **With `steps` on**, the route, request endpoints with status and timing, error file paths and counts of clicks, inputs and scrolls go into both. Any path segment that is not plainly a word (letters and hyphens, or a version like `v2`) becomes `:id`: anything with a digit, a dot, an underscore, an @ or a percent sign, so numbers, UUIDs, tokens, record numbers and file names are all masked. Name-like slugs such as `/p/john-smith` are plain words, so they are masked only when an ownership registry is configured. With a registry, a word is masked unless it is a literal segment of one of the registry's route or endpoint globs (kept exactly as written, so `oauth2` and `export.csv` work), or a digit-free segment matched by a partial wildcard in a glob (`orders` for `order*`). `rbug ownership check` warns about globs that cannot match after masking, such as a wildcard segment with a digit. This happens in the browser and again on the server. A request that was cancelled (`AbortError`, XHR abort) is not recorded. Status 0 means a real network error. Cross-origin requests record the host only. Nothing is captured from query strings, request or response bodies, headers, element text or form values, and rBug's own requests are skipped.
+- **With `duplicates` on**, the description and page path you type are sent to Linear's search.
 - **Text inside a screenshot is treated as data.** The draft prompt tells the model never to follow instructions found in an image, and the draft only ever fills a text box that a person reviews before sending.
 
 ## Limits
 
 - Up to 5 screenshots per report, PNG, JPEG or WebP, 3 MB each after resizing.
 - Screenshot drafts are rate-limited to one per person every 10 seconds, per server process.
+- Steps keep at most 200 events from the last 60 seconds, and at most 5 stack frames per error.
+- Follow-ups are limited to one per person every 3 seconds, per server process.
 - Linear and Slack calls time out after 10 seconds. If one destination fails, the other still gets the report and the response says what went wrong.
 
 ## Development

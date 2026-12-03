@@ -1,3 +1,4 @@
+import type { OwnershipRegistry } from './ownership.js';
 import type { Logger } from './util.js';
 
 /** The person filing the report, resolved by the host app from its own session. */
@@ -7,6 +8,43 @@ export interface Reporter {
   name: string;
   /** Verified email. Used to mention the reporter in Slack when the bug is fixed. */
   email?: string | null;
+}
+
+export interface DuplicateCandidate {
+  issueId: string;
+  componentId: string | null;
+  /** From the issue text, which anyone with Linear access can edit. A hint only, never proof of authorship. */
+  unverifiedReporterEmail?: string | null;
+}
+
+export interface FeaturesConfig {
+  /** Capture a short, anonymized trail of what happened before the report. Default off. */
+  steps?: boolean | { windowMs?: number; maxEvents?: number };
+  /** Offer open Linear issues that look like this report. Needs Linear. Default off. */
+  duplicates?: boolean | {
+    lookbackDays?: number;
+    maxCandidates?: number;
+    /**
+     * Who may read a candidate's report text. Without it, candidates are limited to the new report's
+     * ownership component and show only identifier, status, component and a generic title. Reports the
+     * reporter filed themselves are always readable.
+     */
+    /** Candidates kept in the in-memory summary cache (default 500). */
+    summaryCacheSize?: number;
+    /** Write a generated title back to Linear for vague titles. Needs `generatedTitles`. Default false. */
+    rewriteVagueTitles?: boolean;
+    canRead?: (reporter: Reporter, candidate: DuplicateCandidate) => boolean | Promise<boolean>;
+  };
+  /**
+   * Send the report description (and a short evidence summary) to the configured OpenAI model to write
+   * clearer issue titles and one-line summaries. Needs `openai`. Default off: an openai key alone only
+   * enables screenshot drafts.
+   */
+  generatedTitles?: boolean;
+  /** Let the original reporter add detail to a report. Needs Linear. Default off. */
+  followUps?: boolean;
+  /** Post Linear status changes to the Slack thread. Needs linear.webhookSecret. Default on when the secret is set. */
+  linearSync?: boolean;
 }
 
 export interface BugAppConfig {
@@ -25,7 +63,7 @@ export interface BugAppConfig {
     labelId?: string;
     /** Signing secret of the Linear webhook. Enables status sync to Slack. */
     webhookSecret?: string;
-    /** Optional owner per area: area name to Linear user id. */
+    /** @deprecated Only used with `areas` when no `ownership` registry is set. Removed in 0.6.0. */
     assigneeByArea?: Record<string, string>;
   };
   slack?: {
@@ -36,8 +74,25 @@ export interface BugAppConfig {
   };
   /** Enables the screenshot draft. Without it, people type the description themselves. */
   openai?: { apiKey: string; model?: string };
-  /** Product areas people can pick from. Omit for a single-area app. */
+  /**
+   * @deprecated Only used when no `ownership` registry is set (0.3.x behavior): shows an Area picker and
+   * routes with `linear.assigneeByArea`. Ignored when `ownership` is set. Removed in 0.6.0.
+   */
   areas?: string[];
+  /**
+   * Secret (at least 32 bytes) that signs the metadata block and the reporter reference in Linear issues.
+   * Without it rBug falls back to the Linear API key and warns once, so rotating that key would
+   * invalidate every issue. Set RBUG_SIGNING_SECRET.
+   */
+  signingSecret?: string;
+  /** Older signing secrets, accepted for verification only. Keep one while old issues are still open. */
+  previousSigningSecrets?: string[];
+  /** Who owns what. Reports are routed by route, failed requests and errors, with a triage fallback. */
+  ownership?: OwnershipRegistry;
+  /** Modules. Every one is opt-in and does nothing when off. */
+  features?: FeaturesConfig;
+  /** Tells the router the request came from a native shell, so client problems go to the mobile owner. */
+  platform?: (request: Request) => 'web' | 'native' | undefined;
   /** Name of your app, used in the draft prompt. */
   appName?: string;
   /** When set, requests with an Origin header outside this list are rejected. */
@@ -97,7 +152,24 @@ export function configFromEnv(
     config.openai = { apiKey: openaiKey, model: setting('OPENAI_MODEL') || undefined };
   }
   config.areas = list(setting('AREAS'));
+  config.signingSecret = setting('SIGNING_SECRET') || undefined;
+  config.previousSigningSecrets = list(setting('PREVIOUS_SIGNING_SECRETS'));
+  const features = list(setting('FEATURES'));
+  if (features) config.features = featuresFromList(features);
   config.appName = setting('NAME') || undefined;
   config.allowedOrigins = list(setting('ALLOWED_ORIGINS'));
   return config;
+}
+
+const FEATURE_NAMES = ['steps', 'duplicates', 'followUps', 'linearSync', 'generatedTitles'] as const;
+
+function featuresFromList(names: string[]): FeaturesConfig {
+  const features: FeaturesConfig = {};
+  for (const name of names) {
+    if (!(FEATURE_NAMES as readonly string[]).includes(name)) {
+      throw new Error(`RBUG_FEATURES: unknown feature "${name}". Use ${FEATURE_NAMES.join(', ')}.`);
+    }
+    features[name as (typeof FEATURE_NAMES)[number]] = true;
+  }
+  return features;
 }

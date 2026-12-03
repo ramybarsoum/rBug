@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { initNext, nextRoutePath } from './init.js';
+import { runOwnershipCli } from './ownership.js';
 import { startSlackOAuth } from './slack-oauth.js';
 import {
   createLinearWebhook, getLinearTeamOptions, getLinearViewer, listLinearTeams,
@@ -92,7 +93,6 @@ async function setup(ask: Ask, nextRoute: string | undefined, officialSlack: boo
   if (advanced) await configureExtras(ask, linear.secret, team.id, values);
 
   values.RBUG_NAME = await ask('App name [Enter to skip]');
-  values.RBUG_AREAS = await ask('Product areas, comma-separated [Enter to skip]');
   const defaultPath = nextRoute ? '.env.local' : '.env';
   const path = (await ask(`Env file [${defaultPath}]`)) || defaultPath;
 
@@ -184,10 +184,14 @@ async function main(args: string[]): Promise<void> {
     }
     return;
   }
+  if (args[0] === 'ownership') {
+    process.exitCode = runOwnershipCli(args.slice(1));
+    return;
+  }
   const flags = args.slice(1);
   if (args[0] !== 'setup' || flags.some((flag) => flag !== '--next' && flag !== '--slack-oauth') ||
       flags.length !== new Set(flags).size) {
-    console.log('Usage: rbug setup [--next] [--slack-oauth] | rbug init next | rbug --help');
+    console.log('Usage: rbug setup [--next] [--slack-oauth] | rbug init next | rbug ownership check <file> [--routes <file>] | rbug --help');
     process.exitCode = args.length === 1 && args[0] === '--help' ? 0 : 1;
     return;
   }

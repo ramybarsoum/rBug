@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { expect, test } from 'vitest';
 import {
-  baseUrl, channelId, issue, linear, reporterSlackId, setup, slackApi, threadTs, webhookSecret,
+  baseUrl, channelId, issue, linear, rbugDescription, reporterSlackId, setup, slackApi, threadTs, webhookSecret,
 } from './fixtures.js';
 
 function webhook(change: Record<string, unknown> = {}, signature: 'valid' | 'missing' | 'wrong' = 'valid') {
@@ -21,15 +21,7 @@ function webhook(change: Record<string, unknown> = {}, signature: 'valid' | 'mis
   return request;
 }
 
-const description = [
-  'Example issue description',
-  '',
-  '---',
-  '## Slack thread sync',
-  '**Slack channel:** `' + channelId + '`',
-  '**Slack thread ts:** `' + threadTs + '`',
-  '**Reporter Slack:** `' + reporterSlackId + '`',
-].join('\n');
+const description = rbugDescription();
 
 test('returns 503 when the webhook secret is missing', async () => {
   const { app, calls } = setup({ linear: { ...linear, webhookSecret: undefined } });
