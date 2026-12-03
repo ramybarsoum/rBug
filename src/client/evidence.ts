@@ -1,0 +1,277 @@
+import type { Evidence, EvidenceEvent } from '../server/evidence.js';
+import {
+  hashMessage, normalizeEndpoint, normalizeFrameFile, normalizeRoute, parseFrames,
+} from '../shared/normalize.js';
+
+export { normalizeEndpoint, normalizePath } from '../shared/normalize.js';
+
+export interface CollectorOptions {
+  windowMs?: number;
+  maxEvents?: number;
+  now?: () => number;
+}
+
+type Body =
+  | { type: 'navigation'; route: string }
+  | { type: 'request'; method: string; endpoint: string; status: number; duration_ms: number }
+  | { type: 'error'; message_hash: string; frames: Array<{ file: string; line: number }> }
+  | { type: 'interaction'; kind: 'click' | 'input' | 'scroll'; count: number; start: number };
+
+interface Stored {
+  at: number;
+  body: Body;
+}
+
+export type InteractionToken = Stored;
+
+const BUCKET_MS = 2_000;
+
+/**
+ * The rolling window, with no DOM access. Keeps at most maxEvents events from the last windowMs and
+ * collapses interactions into one event per kind per 2 s bucket. Stores no element text, no queries,
+ * no bodies and no ids.
+ */
+export function createCollector(options: CollectorOptions = {}) {
+  const windowMs = options.windowMs ?? 60_000;
+  const maxEvents = options.maxEvents ?? 200;
+  const now = options.now ?? (() => Date.now());
+  let events: Stored[] = [];
+  let lastRoute: string | null = null;
+
+  function trim() {
+    const cutoff = now() - windowMs;
+    events = events.filter((e) => e.at >= cutoff);
+    if (events.length > maxEvents) events = events.slice(events.length - maxEvents);
+  }
+
+  function push(body: Body): Stored {
+    const stored = { at: now(), body };
+    events.push(stored);
+    trim();
+    return stored;
+  }
+
+  return {
+    windowMs,
+    navigation(route: string) {
+      if (route === lastRoute) return;
+      lastRoute = route;
+      push({ type: 'navigation', route });
+    },
+    request(method: string, endpoint: string, status: number, durationMs: number) {
+      push({ type: 'request', method, endpoint, status, duration_ms: Math.max(0, Math.round(durationMs)) });
+    },
+    error(messageHash: string, frames: Array<{ file: string; line: number }>) {
+      push({ type: 'error', message_hash: messageHash, frames: frames.slice(0, 5) });
+    },
+    /** Counts an interaction in the current 2 s bucket. The returned token can be retracted. */
+    interaction(kind: 'click' | 'input' | 'scroll'): InteractionToken {
+      const t = now();
+      for (let i = events.length - 1; i >= 0; i--) {
+        const e = events[i]!;
+        if (t - e.at >= BUCKET_MS) break;
+        if (e.body.type === 'interaction' && e.body.kind === kind && t - e.body.start < BUCKET_MS) {
+          e.body.count++;
+          return e;
+        }
+      }
+      return push({ type: 'interaction', kind, count: 1, start: t });
+    },
+    /** Removes one counted interaction, and its event if nothing else is in the bucket. */
+    retract(token: InteractionToken) {
+      if (token.body.type !== 'interaction') return;
+      token.body.count--;
+      if (token.body.count <= 0) events = events.filter((e) => e !== token);
+    },
+    currentRoute: () => lastRoute,
+    snapshot(currentRoute?: string | null): Evidence {
+      trim();
+      const t = now();
+      const out: EvidenceEvent[] = events.map(({ at, body }) => {
+        const offset_ms = Math.min(0, Math.max(-windowMs, Math.round(at - t)));
+        if (body.type === 'interaction') {
+          return { type: 'interaction', offset_ms, kind: body.kind, count: body.count };
+        }
+        return { ...body, offset_ms } as EvidenceEvent;
+      });
+      const route = currentRoute ?? lastRoute;
+      // The page may have been open longer than the window. Keep "Opened <route>" as the first line.
+      if (route && !out.some((e) => e.type === 'navigation')) {
+        out.unshift({ type: 'navigation', offset_ms: -windowMs, route });
+      }
+      return { version: 1, window_ms: windowMs, events: out.slice(-maxEvents) };
+    },
+    clear() {
+      events = [];
+    },
+  };
+}
+
+// ---- Browser instrumentation: fetch and XMLHttpRequest are patched once and restored on the last stop. ----
+
+type RequestListener = (method: string, url: string, status: number, durationMs: number) => void;
+
+const listeners = new Set<RequestListener>();
+let restore: (() => void) | null = null;
+const XHR_INFO = Symbol('rbug-xhr');
+
+function install() {
+  if (restore) return;
+  const win = window as Window & typeof globalThis;
+  const originalFetch = win.fetch;
+  const patchedFetch: typeof fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+    const started = performance.now();
+    const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+    const method = init?.method ?? (isRequest ? input.method : 'GET');
+    const url = isRequest ? input.url : String(input);
+    const report = (status: number) => {
+      const elapsed = performance.now() - started;
+      for (const l of listeners) l(method, url, status, elapsed);
+    };
+    const result = originalFetch.call(this, input, init);
+    result.then((res) => report(res.status), () => report(0));
+    return result;
+  };
+  win.fetch = patchedFetch;
+
+  const proto = XMLHttpRequest.prototype;
+  const originalOpen = proto.open;
+  const originalSend = proto.send;
+  proto.open = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
+    (this as unknown as Record<symbol, unknown>)[XHR_INFO] = { method, url: String(url) };
+    return (originalOpen as (...a: unknown[]) => void).call(this, method, url, ...rest);
+  } as typeof proto.open;
+  proto.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
+    const info = (this as unknown as Record<symbol, { method: string; url: string } | undefined>)[XHR_INFO];
+    if (info) {
+      const started = performance.now();
+      this.addEventListener('loadend', () => {
+        const elapsed = performance.now() - started;
+        for (const l of listeners) l(info.method, info.url, this.status, elapsed);
+      }, { once: true });
+    }
+    return originalSend.call(this, body);
+  };
+  restore = () => {
+    if (win.fetch === patchedFetch) win.fetch = originalFetch;
+    proto.open = originalOpen;
+    proto.send = originalSend;
+    restore = null;
+  };
+}
+
+function subscribe(listener: RequestListener): () => void {
+  listeners.add(listener);
+  install();
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) restore?.();
+  };
+}
+
+export interface EvidenceCapture {
+  snapshot(): Evidence;
+  /** Call as the report opens. Drops interactions from the last 1.5 s that targeted the rBug widget. */
+  markOpened(trigger?: Element | null): void;
+  clear(): void;
+  stop(): void;
+}
+
+export interface StartEvidenceOptions extends CollectorOptions {
+  /** Path of the rBug endpoint, for example /api/bug-report. Requests to it are not recorded. */
+  ignorePath?: string;
+}
+
+const WIDGET = '[data-rbug-slot],[data-rbug-overlay],[data-rbug-trigger]';
+const OPENING_MS = 1_500;
+
+/** Starts recording in the browser. Everything it installs is removed by stop(). */
+export function startEvidence(options: StartEvidenceOptions = {}): EvidenceCapture {
+  const collector = createCollector(options);
+  const origin = location.origin;
+  const ignore = options.ignorePath ? normalizeRoute(options.ignorePath, origin) : null;
+  const recent: Array<{ at: number; target: Element | null; token: InteractionToken }> = [];
+
+  const syncRoute = () => {
+    const route = normalizeRoute(location.pathname, origin);
+    if (route) collector.navigation(route);
+  };
+  syncRoute();
+
+  const unsubscribe = subscribe((method, url, status, ms) => {
+    const request = normalizeEndpoint(method, url, origin);
+    if (!request) return;
+    if (ignore && request.endpoint.startsWith('/') && (request.endpoint === ignore || request.endpoint.startsWith(`${ignore}/`))) return;
+    syncRoute();
+    collector.request(request.method, request.endpoint, status, ms);
+  });
+
+  const interaction = (kind: 'click' | 'input' | 'scroll') => (event: Event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(WIDGET)) return;
+    syncRoute();
+    const token = collector.interaction(kind);
+    recent.push({ at: performance.now(), target, token });
+    if (recent.length > 20) recent.shift();
+  };
+  const onClick = interaction('click');
+  const onInput = interaction('input');
+  const onScroll = interaction('scroll');
+  const onPop = () => syncRoute();
+  const onError = (event: ErrorEvent) => {
+    if (!(event instanceof ErrorEvent)) return;
+    let frames = parseFrames(event.error instanceof Error ? event.error.stack : undefined);
+    if (frames.length === 0 && event.filename) {
+      const file = normalizeFrameFile(event.filename);
+      if (file) frames = [{ file, line: event.lineno || 0 }];
+    }
+    syncRoute();
+    collector.error(hashMessage(event.message || 'error'), frames);
+  };
+  const onRejection = (event: PromiseRejectionEvent) => {
+    const reason = event.reason;
+    syncRoute();
+    collector.error(
+      hashMessage(reason instanceof Error ? reason.message : 'unhandled rejection'),
+      parseFrames(reason instanceof Error ? reason.stack : undefined),
+    );
+  };
+
+  document.addEventListener('click', onClick, { capture: true, passive: true });
+  document.addEventListener('input', onInput, { capture: true, passive: true });
+  document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+  window.addEventListener('popstate', onPop);
+  window.addEventListener('hashchange', onPop);
+  window.addEventListener('error', onError);
+  window.addEventListener('unhandledrejection', onRejection);
+
+  return {
+    snapshot() {
+      syncRoute();
+      return collector.snapshot(collector.currentRoute());
+    },
+    markOpened(trigger) {
+      const cutoff = performance.now() - OPENING_MS;
+      for (const entry of recent) {
+        if (entry.at >= cutoff && trigger && entry.target && trigger.contains(entry.target)) {
+          collector.retract(entry.token);
+          entry.at = -Infinity;
+        }
+      }
+    },
+    clear() {
+      collector.clear();
+      recent.length = 0;
+    },
+    stop() {
+      unsubscribe();
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('input', onInput, true);
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('hashchange', onPop);
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    },
+  };
+}
