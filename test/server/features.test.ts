@@ -577,3 +577,27 @@ test('the summary cache evicts the least recently used entry', async () => {
   expect(cache.get('a')).toBe('one');
   expect(cache.get('c')).toBe('three');
 });
+
+test('titles: the phrase is asked to fit the space left after a long component prefix, and is cut at a word, never with an ellipsis', async () => {
+  const long = structuredClone(registry);
+  long.components[0]!.name = 'Concierge requests and assignments board';
+  const reply = 'Requests list on the screen is cut off and does not fill the available space at all';
+  const { app, calls } = setup({ ownership: long, openai }, { users: [], titleReply: reply });
+  await app.handleReport(post(longReport));
+  const title = createdTitle(calls);
+  const prefix = '[P2] Concierge requests and assignments board: ';
+  expect(title.startsWith(prefix)).toBe(true);
+  expect(title.length).toBeLessThanOrEqual(90);
+  expect(title).not.toContain('…');
+  expect(reply.startsWith(title.slice(prefix.length))).toBe(true);
+  expect(title.slice(prefix.length)).toMatch(/\w$/);
+  const prompt = (openaiCalls(calls)[0]!.body as { messages: Array<{ content: string }> }).messages[0]!.content;
+  expect(prompt).toContain(`at most ${90 - prefix.length} characters`);
+  expect(prompt).toMatch(/routes or paths/);
+});
+
+test('titles: a phrase containing a route is rejected', async () => {
+  const { app, calls } = setup(titled, { users: [], titleReply: 'Requests list on /concierge screen is cut off' });
+  await app.handleReport(post(longReport));
+  expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+});

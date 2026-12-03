@@ -189,7 +189,11 @@ export interface DescriptionFields {
 }
 
 function stepsSection(steps: string[] | undefined): string[] {
-  return steps?.length ? [`## Steps\n\n${steps.map((line, i) => `${i + 1}. ${line}`).join('\n')}`] : [];
+  if (!steps?.length) return [];
+  // A leading "Failed: ..." summary sits above the numbered, chronological steps.
+  const failed = steps[0]!.startsWith('Failed: ') ? steps[0]! : null;
+  const rest = failed ? steps.slice(1) : steps;
+  return [`## Steps\n\n${failed ? `**${failed}**\n\n` : ''}${rest.map((line, i) => `${i + 1}. ${line}`).join('\n')}`];
 }
 
 function routingSection(routing: RoutingInfo | null | undefined): string[] {

@@ -21,4 +21,5 @@ Ownership routing.
 - Added a versioned ownership registry (`ownership` config, `loadOwnership`) with roles, backups and a triage role. Reports are routed by evidence (error stack frames, failed requests, page route) and the layer that failed, with an explicit fallback to the triage role. No keyword matching and no model call.
 - Added `rbug ownership check <file> [--routes <file>]` for CI.
 - Added evidence capture (the `steps` module in 0.5.0): a rolling 60 second window of page changes, request outcomes, errors and interaction counts, with ids, queries and element text kept out. Linear gets the full readable list, Slack gets at most 8 lines.
+- Steps stay chronological. Failing steps are marked `FAILED`, and a `Failed: GET /x → 500 (x2)` summary sits above the numbered list (and at the top of the Slack excerpt).
 - Added a `## Routing` section to the Linear issue and the routing reason to the Slack post.

@@ -39,7 +39,7 @@ test('success test: a visual report on /concierge with healthy requests goes to 
   expect(description).toContain('## Routing');
   expect(description).toContain('**Component:** `concierge-requests` (Concierge requests)');
   expect(description).toContain('**Layer:** frontend');
-  expect(description).toContain('**Assignee:** web-frontend (owner-a@example.com)');
+  expect(description).toContain('**Assignee:** owner-a@example.com (role: web-frontend)');
   expect(description).toContain('**Reason:** frontend: all requests succeeded, visual report on /concierge');
   expect(description).toContain('**Signals:** component:route, layer:all-ok, role:layer-owner');
   expect(description).toContain('## Steps\n\n1. Opened /concierge\n2. GET /api/concierge/requests → 200 (618 ms)');
@@ -178,4 +178,21 @@ test('the steps limits are configurable', async () => {
   expect((await app.handleReport(post({ ...report, evidence: long }))).status).toBe(422);
   const config = await (await app.fetch(new Request(baseUrl + '/config'))).json();
   expect(config.features.steps).toEqual({ windowMs: 10_000, maxEvents: 2 });
+});
+
+test('the routing section names the person by Linear display name, with the role', async () => {
+  const named = users.map((u) => (u.id === 'user-a' ? { ...u, name: 'Example Dev' } : u));
+  const { app, calls } = setup({ ownership: registry, features }, { users: named });
+  await app.handleReport(post({ ...report, evidence: visual }));
+  expect(created(calls).variables.input.description).toContain('**Assignee:** Example Dev (role: web-frontend)');
+});
+
+test('a failed request is a separate summary above chronological steps in Linear and Slack', async () => {
+  const { app, calls } = setup({ ownership: registry, features }, { users });
+  await app.handleReport(post({ ...report, evidence: evidence(
+    { type: 'navigation', offset_ms: -5000, route: '/concierge' }, req(-4000, 500), req(-3000, 500),
+  ) }));
+  const description = created(calls).variables.input.description as string;
+  expect(description).toContain('## Steps\n\n**Failed: GET /api/concierge/requests → 500 (x2)**\n\n1. Opened /concierge\n2. GET /api/concierge/requests → 500 FAILED (618 ms)');
+  expect(slackPost(calls)).toContain('Failed: GET /api/concierge/requests → 500 (x2)');
 });

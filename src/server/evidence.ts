@@ -168,7 +168,8 @@ export function summarizeEvidence(evidence: Evidence): EvidenceSummary {
 
 function requestLine(r: { method: string; endpoint: string; status: number; duration_ms: number }): string {
   const status = r.status === 0 ? 'no response' : String(r.status);
-  return `${r.method} ${r.endpoint} → ${status} (${r.duration_ms} ms)`;
+  const failed = isFailedRequest(r.status) ? ' FAILED' : '';
+  return `${r.method} ${r.endpoint} → ${status}${failed} (${r.duration_ms} ms)`;
 }
 
 function errorLine(e: { message_hash: string; frames: EvidenceFrame[] }): string {
@@ -181,25 +182,33 @@ function plural(count: number, word: string): string {
 }
 
 export const FULL_STEPS_NOTE = 'full steps in Linear';
+export const FAILED_PREFIX = 'Failed: ';
 
 /**
- * Relevant lines only, oldest first, ending with "Reported". Failed requests and JS errors come first
- * when there are any. Interactions collapse to one line such as "3 clicks, 1 scroll".
+ * The timeline is always chronological, oldest first, ending with "Reported". Failing steps are marked
+ * "FAILED". When anything failed, a first line "Failed: GET /x → 500 (x2)" summarizes the failures, and
+ * renderers show it above the numbered steps. Interactions collapse to one line such as "3 clicks, 1 scroll".
  * With maxLines, the list is cut and ends with "full steps in Linear".
  */
 export function formatSteps(evidence: Evidence, options: { maxLines?: number } = {}): string[] {
   if (evidence.events.length === 0) return [];
-  const failures: string[] = [];
+  const failures = new Map<string, number>();
   const timeline: string[] = [];
   const counts = { click: 0, input: 0, scroll: 0 };
   let interactionAt = -1;
   for (const e of evidence.events) {
     if (e.type === 'navigation') timeline.push(`Opened ${e.route}`);
     else if (e.type === 'request') {
-      if (isFailedRequest(e.status)) failures.push(requestLine(e));
-      else timeline.push(requestLine(e));
-    } else if (e.type === 'error') failures.push(errorLine(e));
-    else {
+      timeline.push(requestLine(e));
+      if (isFailedRequest(e.status)) {
+        const key = `${e.method} ${e.endpoint} → ${e.status === 0 ? 'no response' : e.status}`;
+        failures.set(key, (failures.get(key) ?? 0) + 1);
+      }
+    } else if (e.type === 'error') {
+      const line = errorLine(e);
+      timeline.push(line);
+      failures.set(line, (failures.get(line) ?? 0) + 1);
+    } else {
       counts[e.kind] += e.count;
       if (interactionAt === -1) {
         interactionAt = timeline.length;
@@ -213,7 +222,10 @@ export function formatSteps(evidence: Evidence, options: { maxLines?: number } =
       .map((k) => plural(counts[k], k));
     timeline[interactionAt] = parts.join(', ');
   }
-  const lines = [...failures, ...timeline, 'Reported'];
+  const summary = failures.size
+    ? [`${FAILED_PREFIX}${[...failures].map(([k, n]) => (n > 1 ? `${k} (x${n})` : k)).join('; ')}`]
+    : [];
+  const lines = [...summary, ...timeline, 'Reported'];
   const max = options.maxLines;
   if (max !== undefined && lines.length > max) return [...lines.slice(0, max), FULL_STEPS_NOTE];
   return lines;

@@ -255,7 +255,7 @@ Then it picks the layer from what happened:
 
 The layer picks the role. If the component has no owner for that layer but exactly one owner, that owner gets it. If it has several, the report goes to your triage role. Anything that matches no component, or ties between two equally specific components, also goes to triage. There is no hardcoded fallback person, and there is no model call.
 
-The issue gets a `## Routing` section (component, layer, assignee, reason, signals) and Slack shows the reason under the assigned engineer.
+The issue gets a `## Routing` section (component, layer, assignee as `<Linear name> (role: <role>)`, reason, signals) and Slack shows the reason under the assigned engineer.
 
 ```yaml
 # ownership.yaml

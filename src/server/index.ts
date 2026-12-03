@@ -319,8 +319,9 @@ export function createBugApp(config: BugAppConfig): BugApp {
       const users = await directory.users();
       const resolved = resolveRole(ownership, decision.role, users);
       assigneeId = resolved.assigneeId;
-      const email = users?.find((u) => u.id === resolved.assigneeId)?.email;
-      label = `${resolved.role}${email ? ` (${email})` : ''}`;
+      const person = users?.find((u) => u.id === resolved.assigneeId);
+      const who = person?.name?.trim() || person?.email;
+      label = who ? `${who} (role: ${resolved.role})` : `role: ${resolved.role}`;
       if (resolved.via === 'backup') {
         reason += '; primary unavailable, backup assigned';
         signals.push('assignee:backup');

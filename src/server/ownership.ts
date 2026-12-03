@@ -173,6 +173,7 @@ export function loadOwnership(input: OwnershipRegistry | string): OwnershipRegis
 
 export interface LinearUser {
   id: string;
+  name?: string | null;
   email: string | null;
   active: boolean;
 }
@@ -201,20 +202,20 @@ export function createUserDirectory(
     for (let page = 0; page < MAX_USER_PAGES; page++) {
       const data: {
         users: {
-          nodes: Array<{ id: string; email?: string | null; active: boolean }>;
+          nodes: Array<{ id: string; name?: string | null; email?: string | null; active: boolean }>;
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
         };
       } = await linearRequest(
         ctx,
         `query Users($after: String) {
           users(first: 100, after: $after, includeDisabled: true) {
-            nodes { id email active }
+            nodes { id name email active }
             pageInfo { hasNextPage endCursor }
           }
         }`,
         { after },
       );
-      for (const u of data.users.nodes) users.push({ id: u.id, email: u.email ?? null, active: u.active });
+      for (const u of data.users.nodes) users.push({ id: u.id, name: u.name ?? null, email: u.email ?? null, active: u.active });
       if (!data.users.pageInfo.hasNextPage) break;
       after = data.users.pageInfo.endCursor;
     }

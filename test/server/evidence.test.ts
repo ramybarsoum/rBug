@@ -37,22 +37,31 @@ test('collapses all interactions into one line', () => {
   ))[0]).toBe('1 click, 1 input');
 });
 
-test('lists failed requests and errors first', () => {
+test('keeps the timeline chronological, marks failures and summarizes them above', () => {
   const lines = formatSteps(evidence(
+    { type: 'request', offset_ms: -9000, method: 'GET', endpoint: '/api/concierge/requests', status: 500, duration_ms: 90 },
+    { type: 'request', offset_ms: -8000, method: 'GET', endpoint: '/api/concierge/requests', status: 500, duration_ms: 80 },
     nav,
-    ok(-4000),
-    { type: 'request', offset_ms: -3000, method: 'POST', endpoint: '/api/concierge/requests', status: 500, duration_ms: 90 },
-    { type: 'request', offset_ms: -2500, method: 'GET', endpoint: 'api.other.example', status: 0, duration_ms: 30000 },
+    { type: 'interaction', offset_ms: -4000, kind: 'scroll', count: 2 },
+    { type: 'request', offset_ms: -3000, method: 'GET', endpoint: 'api.other.example', status: 0, duration_ms: 30000 },
     { type: 'error', offset_ms: -2000, message_hash: 'a1b2c3d4e5f60718', frames: [{ file: 'src/features/concierge/List.tsx', line: 42 }] },
+    ok(-1000),
   ));
   expect(lines).toEqual([
-    'POST /api/concierge/requests → 500 (90 ms)',
-    'GET api.other.example → no response (30000 ms)',
-    'JS error in src/features/concierge/List.tsx:42 (ref a1b2c3d4)',
+    'Failed: GET /api/concierge/requests → 500 (x2); GET api.other.example → no response; JS error in src/features/concierge/List.tsx:42 (ref a1b2c3d4)',
+    'GET /api/concierge/requests → 500 FAILED (90 ms)',
+    'GET /api/concierge/requests → 500 FAILED (80 ms)',
     'Opened /concierge',
+    '2 scrolls',
+    'GET api.other.example → no response FAILED (30000 ms)',
+    'JS error in src/features/concierge/List.tsx:42 (ref a1b2c3d4)',
     'GET /api/concierge/requests → 200 (618 ms)',
     'Reported',
   ]);
+});
+
+test('has no Failed line when nothing failed', () => {
+  expect(formatSteps(evidence(nav, ok(-1)))[0]).toBe('Opened /concierge');
 });
 
 test('cuts to maxLines and points to Linear for the rest', () => {
