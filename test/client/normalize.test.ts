@@ -156,3 +156,19 @@ test('parses stacks whose paths contain parentheses, brackets and slots', () => 
     { file: 'app/(protected)/layout.tsx', line: 20 },
   ]);
 });
+
+test('a trailing wildcard keeps only its word and the word plus s, never other text it could match', async () => {
+  const { routeWords } = await import('../../src/server/ownership.js');
+  const { registry } = await import('../server/registry-fixture.js');
+  const r = structuredClone(registry);
+  r.components[0]!.match = { routes: ['/consent*', '/order*/**'], endpoints: ['GET /api/*-detail'] };
+  expect(routeWords(r)).toEqual(['api', 'consent', 'consents', 'order', 'orders']);
+  const allow = pathWordSet(routeWords(r));
+  expect(normalizePath('/consent', allow)).toBe('/consent');
+  expect(normalizePath('/consents', allow)).toBe('/consents');
+  expect(normalizePath('/consentAbcDefToken', allow)).toBe('/:id');
+  expect(normalizePath('/orders', allow)).toBe('/orders');
+  expect(normalizePath('/orders-john-smith', allow)).toBe('/:id');
+  expect(normalizePath('/order-history', allow)).toBe('/:id');
+  expect(normalizePath('/api/order-detail', allow)).toBe('/api/:id');
+});

@@ -107,6 +107,50 @@ export function createCollector(options: CollectorOptions = {}) {
   };
 }
 
+// ---- Pure helpers for hosts that build evidence themselves. No window, no events, no globals. ----
+
+/** The hash and frames the collector records for a thrown value. Not an Error: nothing to read but the kind. */
+function errorParts(error: unknown): { message_hash: string; frames: Array<{ file: string; line: number }> } {
+  return error instanceof Error
+    ? { message_hash: hashMessage(error.message), frames: parseFrames(error.stack) }
+    : { message_hash: hashMessage('unhandled rejection'), frames: [] };
+}
+
+export type ErrorEvidenceEvent = Extract<EvidenceEvent, { type: 'error' }>;
+
+/**
+ * The evidence event for an error, exactly as the collector would record it: a hash of the message
+ * (digits masked, the message itself never kept), and up to 5 frames as file and line with origin, query,
+ * bundler prefix and content hash removed. Nothing else is read from the error. A value that is not an
+ * Error gets the same hash the collector gives an unhandled rejection and no frames.
+ *
+ * It has no side effects: it does not touch the window, dispatch events or install anything, so it is
+ * safe to call from your own crash handler without other error listeners seeing anything.
+ *
+ * `offsetMs` is how long before the report the error happened. Zero or negative, default 0.
+ */
+export function evidenceFromError(error: unknown, options: { offsetMs?: number } = {}): ErrorEvidenceEvent {
+  const offset = Math.round(options.offsetMs ?? 0);
+  return { type: 'error', offset_ms: Number.isFinite(offset) ? Math.min(0, offset) : 0, ...errorParts(error) };
+}
+
+/**
+ * Evidence for a report that is only about one error, such as an automatic crash report: the page the
+ * error happened on, then the error. Send it as `evidence` when the steps feature is on.
+ * `route` is a pathname. Ids in it are masked, and with `pathWords` (from GET /config) unknown words too.
+ */
+export function crashEvidence(
+  error: unknown,
+  options: { route: string; windowMs?: number; offsetMs?: number; pathWords?: string[] },
+): Evidence {
+  const windowMs = options.windowMs ?? 60_000;
+  const route = normalizeRoute(options.route, 'http://localhost', pathWordSet(options.pathWords)) ?? '/';
+  const event = evidenceFromError(error, { offsetMs: Math.max(options.offsetMs ?? 0, -windowMs) });
+  return { version: 1, window_ms: windowMs, events: [{ type: 'navigation', offset_ms: -windowMs, route }, event] };
+}
+
+export { hashMessage, parseFrames } from '../shared/normalize.js';
+
 // ---- Browser instrumentation: fetch and XMLHttpRequest are patched once, on one shared guard. ----
 
 type RequestListener = (method: string, url: string, status: number, durationMs: number) => void;
@@ -273,21 +317,22 @@ export function startEvidence(options: StartEvidenceOptions = {}): EvidenceCaptu
   const onPop = () => syncRoute();
   const onError = (event: ErrorEvent) => {
     if (!(event instanceof ErrorEvent)) return;
-    let frames = parseFrames(event.error instanceof Error ? event.error.stack : undefined);
+    // For a thrown Error use its own message, as evidenceFromError does. The event's message carries a
+    // browser prefix such as "Uncaught Error: ".
+    let { message_hash, frames } = event.error instanceof Error
+      ? errorParts(event.error)
+      : { message_hash: hashMessage(event.message || 'error'), frames: [] as Array<{ file: string; line: number }> };
     if (frames.length === 0 && event.filename) {
       const file = normalizeFrameFile(event.filename);
       if (file) frames = [{ file, line: event.lineno || 0 }];
     }
     syncRoute();
-    collector.error(hashMessage(event.message || 'error'), frames);
+    collector.error(message_hash, frames);
   };
   const onRejection = (event: PromiseRejectionEvent) => {
-    const reason = event.reason;
     syncRoute();
-    collector.error(
-      hashMessage(reason instanceof Error ? reason.message : 'unhandled rejection'),
-      parseFrames(reason instanceof Error ? reason.stack : undefined),
-    );
+    const { message_hash, frames } = errorParts(event.reason);
+    collector.error(message_hash, frames);
   };
 
   document.addEventListener('click', onClick, { capture: true, passive: true });

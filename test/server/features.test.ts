@@ -855,7 +855,7 @@ test('masked routes keep working end to end for a registry with such globs', asy
 test('/config sends the allowlist the widget needs, and routes it from the registry', async () => {
   const { app } = setup({ ownership: words('/oauth2/**', 'GET /api/order*'), features: { steps: true } });
   const body = await (await app.fetch(new Request(baseUrl + '/config'))).json();
-  expect(body.features.steps.pathWords).toEqual(['api', 'oauth2', 'order*']);
+  expect(body.features.steps.pathWords).toEqual(['api', 'oauth2', 'order', 'orders']);
 });
 
 // ---- enumeration through lookup errors ----
@@ -887,4 +887,44 @@ test.each([
   const down = failingLookup(make());
   expect((await down.handleReport(post({ ...report, duplicate_of: 'nope-123' }))).status).toBe(502);
   expect((await down.fetch(followUp({ issue: 'NOPE-1' }))).status).toBe(502);
+});
+
+// ---- per-report title gate ----
+
+const gatedTitles = (when: (request: Request, body: unknown) => boolean | Promise<boolean>) =>
+  ({ ownership: registry, openai, features: { generatedTitles: { when: when as never } } });
+const reply = 'Requests list stops short of the bottom of the screen';
+
+test('generatedTitles.when true: the title is generated, and the hook sees the request and body', async () => {
+  const seen: unknown[] = [];
+  const { app, calls } = setup(gatedTitles((request, body) => { seen.push([request.method, (body as { tier: string }).tier]); return true; }), { users: [], titleReply: reply });
+  await app.handleReport(post(longReport));
+  expect(createdTitle(calls)).toBe(`[P2] Concierge requests: ${reply}`);
+  expect(seen).toEqual([['POST', 'P2']]);
+});
+
+test('generatedTitles.when false or throwing: no model call and the usual title', async () => {
+  for (const when of [() => false, async () => false, () => { throw new Error('boom'); }, async () => { throw new Error('boom'); }, () => undefined as never]) {
+    const { app, calls } = setup(gatedTitles(when), { users: [], titleReply: reply });
+    const response = await app.handleReport(post(longReport));
+    expect(response.status).toBe(201);
+    expect(openaiCalls(calls)).toEqual([]);
+    expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+  }
+});
+
+test('generatedTitles as an object without a hook generates for every report, and still needs openai', async () => {
+  const { app, calls } = setup({ ownership: registry, openai, features: { generatedTitles: {} } }, { users: [], titleReply: reply });
+  await app.handleReport(post(longReport));
+  expect(createdTitle(calls)).toBe(`[P2] Concierge requests: ${reply}`);
+  expect(() => createBugApp({ getReporter, linear, features: { generatedTitles: { when: () => true } } })).toThrow('features.generatedTitles needs openai');
+});
+
+test('the hook can skip one kind of report and not another', async () => {
+  const when = (_r: Request, body: unknown) => !/^Auto-detected/.test((body as { what_happened: string }).what_happened);
+  const { app, calls } = setup(gatedTitles(when), { users: [], titleReply: reply });
+  await app.handleReport(post({ ...longReport, what_happened: 'Auto-detected client crash (segment-error).' }));
+  expect(openaiCalls(calls)).toEqual([]);
+  await app.handleReport(post(longReport));
+  expect(openaiCalls(calls)).toHaveLength(1);
 });

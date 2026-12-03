@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2
+
+- `rbug/client` exports pure evidence helpers: `evidenceFromError(error, { offsetMs })`, `crashEvidence(error, { route, pathWords })`, `parseFrames` and `hashMessage`. They return exactly what the collector records for the same error, have no global side effects, and need no synthetic `error` event. The collector now hashes a thrown Error's own message, not the browser's "Uncaught Error: ..." text, so both paths agree.
+- `features.generatedTitles` can be `{ when(request, body) }` to decide per report. False or a throw means no model call and the usual title. Without a hook it generates for every report, as before.
+- Masking of partial wildcards is tighter. A trailing wildcard (`order*`) now keeps only the word and the word plus `s` (`order`, `orders`). It no longer keeps every digit-free segment it matches, which could pass a name or a letters-only token (`orders-john-smith`). Other partial wildcards keep nothing. `rbug ownership check` warns on every partial wildcard and recommends exact words.
+
 ## 0.5.1
 
 - Fixed stack-frame parsing and `sources` matching for Next.js App Router paths. Frames in route groups (`app/(protected)/concierge/page.tsx`), dynamic segments (`[id]`, `[...slug]`), parallel slots (`@modal`) and built chunk URLs (`/_next/static/chunks/app/(protected)/concierge/page-abc123.js`) now parse on the client and validate on the server. The origin, query, `_next/static/chunks/` prefix and content hash are removed, so that frame becomes `app/(protected)/concierge/page.js`. Only folder names appear, never the values of dynamic segments.
