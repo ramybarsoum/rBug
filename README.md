@@ -181,6 +181,56 @@ Modules add three more calls, each only when `config.features` says it is on:
 - `config.features.duplicates`: call `matches({ route: location.pathname, description })` before submitting. To join one, pass its `id` as `duplicate_of` to `submit`.
 - `config.features.followUps`: call `followUp({ issue: result.linear_issue_id, detail, screenshots })` after submitting.
 
+## Build your own UI
+
+`rbug/client` has no framework and no markup. It does everything the built-in dialog does, so you can build the dialog in your own design system. Everything below is optional and only needed when its feature is on.
+
+| Step | Call |
+|---|---|
+| Load the settings | `createRBugClient().getConfig()` returns `tiers`, `draft` and `features` |
+| Start the trail (steps) | `startEvidence({ ...config.features.steps, ignorePath: '/api/bug-report' })`, then `capture.markOpened(trigger)` and `capture.snapshot()` when the report opens, `capture.clear()` after sending, `capture.stop()` on unmount |
+| Capture the screen | `captureScreenshot()` returns a PNG `File` |
+| Let people cut out private details | `createScreenshotEditor(file, { client, draft: config.draft })`, or the pure `editScreenshot(image, { crop, redact })` |
+| Draft a description | `client.draft(...)`. The editor does it for you, after `confirm()` |
+| Look for duplicates (duplicates) | `client.matches({ route, description })`. Offer "Same problem" only on candidates with `joinable: true` |
+| Send | `client.submit({ tier, what_happened, ..., evidence, duplicate_of })` |
+| Add detail later (followUps) | `client.followUp({ issue, detail, screenshots })` |
+
+```ts
+import {
+  createRBugClient, captureScreenshot, createScreenshotEditor, startEvidence, fileToBase64,
+} from 'rbug/client';
+
+const rbug = createRBugClient();
+const config = await rbug.getConfig();
+const trail = config.features.steps ? startEvidence({ ...config.features.steps, ignorePath: '/api/bug-report' }) : null;
+
+// When the person opens your dialog:
+trail?.markOpened(triggerElement);
+const evidence = trail?.snapshot();
+const editor = createScreenshotEditor(await captureScreenshot(), { client: rbug, draft: config.draft });
+
+// Show editor.original in your own crop and redact UI. Feed it rectangles in image pixels:
+editor.setCrop({ x: 0, y: 0, width: 900, height: 500 });
+editor.addRedaction({ x: 120, y: 80, width: 200, height: 24 });
+
+// Nothing has been uploaded or drafted yet. Confirm renders the edited image and starts the draft from it:
+const { file, draft } = await editor.confirm();
+const description = (await draft) ?? '';
+
+const result = await rbug.submit({
+  tier: 'P2',
+  what_happened: description || 'The page shows an error.',
+  current_url: location.href,
+  user_agent: navigator.userAgent,
+  evidence,
+  screenshots: [{ base64: await fileToBase64(file), filename: file.name, mime: file.type }],
+});
+trail?.clear();
+```
+
+`editScreenshot` draws the image on a canvas and flattens it, so cropped away and blacked out pixels are not in the bytes. They are not hidden under an overlay. The built-in dialog does the same: after the capture it shows a crop and redact step, and the screenshot is attached, uploaded and sent to the draft only after the person presses Done.
+
 ## Add reporting to a desktop or mobile app
 
 Run the server handler in a backend you control. In your native app, add a **Report bug** action that sends an authenticated HTTPS request to that backend using the app's existing user credentials. For example:
@@ -209,6 +259,8 @@ Optionally include `screenshots`, an array of objects with `filename`, `mime` an
 ## Status sync
 
 This is the `linearSync` [feature](#features). To get Linear changes back into the Slack thread, Linear needs to reach your app. `setup` can create the webhook for you if your key has admin rights. Otherwise create one by hand in Linear (Settings → Administration → API → Webhooks) pointing at `https://your-app/api/bug-report/linear-webhook`, with resource type Issues, and put its signing secret in `RBUG_LINEAR_WEBHOOK_SECRET`.
+
+To keep status changes flowing for issues filed before the signed block existed, pass a parser: `features: { linearSync: { legacyThread: legacySlackThread } }` (`legacySlackThread` is exported from `rbug/server` and reads the `**Slack channel:**` and `**Slack thread ts:**` lines). It is used only for status sync, only for an issue that has no `## rBug metadata` block, and only when the thread's channel is your configured `slack.channelId`, so an edited description cannot redirect posts to another channel. Follow-ups, joins and matches never use it.
 
 The thread gets a message when the status changes, when an issue is fixed (the reporter is mentioned), closed without a fix, or reopened, and when the assignee changes.
 
@@ -346,7 +398,9 @@ createBugApp({
 | `generatedTitles` | off | `openai` | Writes a clearer issue title at creation and a one-line summary of vague candidate titles, using the configured OpenAI model. See [Titles](#features). | The generated title in the Linear issue (and so in Linear notifications and Slack previews). |
 | `linearSync` | on when `linear.webhookSecret` is set | `linear.webhookSecret`, Slack | Posts status changes, fixed, closed, reopened and assignee changes to the Slack thread. | The thread location, in the issue description (as before). |
 
-With `steps` off the server refuses a report that includes `evidence` (HTTP 422). With `duplicates` off it refuses `duplicate_of` and `/matches` does not exist. With `followUps` off `/follow-up` does not exist. Report text can contain sensitive data, so `/matches` has a read gate. By default a candidate is listed only if it is in the same ownership component as the new report, and it shows only its identifier, status, component name and a generic title ("Open report in Orders list"). No report text, no Linear link. Reports the same person filed always show in full. That is proved only by the signed reference rBug stores with the report, never by a name or email written in the issue. Without an `ownership` registry the default lists only your own reports.
+With `steps` off the server refuses a report that includes `evidence` (HTTP 422). With `duplicates` off it refuses `duplicate_of` and `/matches` does not exist. With `followUps` off `/follow-up` does not exist. **Accounts.** If `getReporter` returns an `accountId` (for example an organization id, at most 128 characters), reports are stamped with it in the signed block and duplicates are shared across everyone in that account, in full, and never across accounts. A reporter with an account sees and can join only reports stamped with the same account. Another account's reports, and reports with no account, are not listed at all (not even redacted), and joining one gets the same 403 as any other report that cannot be joined. `canRead` receives `accountId` and can only narrow this further. A reporter with no `accountId` gets the behavior below.
+
+Report text can contain sensitive data, so `/matches` has a read gate. By default a candidate is listed only if it is in the same ownership component as the new report, and it shows only its identifier, status, component name and a generic title ("Open report in Orders list"). No report text, no Linear link. Reports the same person filed always show in full. That is proved only by the signed reference rBug stores with the report, never by a name or email written in the issue. Without an `ownership` registry the default lists only your own reports.
 
 Redacted entries are chosen by component and page alone. What other people wrote is never read, scored or filtered for a reporter who may not read it, so a probe description cannot be used to test whether some word appears in someone else's report. They are capped at 3, and each reporter gets a token bucket of 6 lookups plus one more every 10 seconds (HTTP 429 beyond that).
 
@@ -367,7 +421,7 @@ To skip some reports, such as automatic crash reports, pass `features: { generat
 
 Read this before you turn it on.
 
-- **Screenshots contain whatever is on screen.** They go to Linear and Slack, and to OpenAI if drafts are on. Password fields are excluded from the capture. Nothing else is redacted. If your app shows regulated or sensitive data, decide whether those three places are allowed to hold it, and leave drafts off if OpenAI isn't.
+- **Screenshots contain whatever is on screen.** The dialog shows a crop and redact step right after the capture, and nothing is attached, uploaded or sent for a draft until the person confirms the edited image. They go to Linear and Slack, and to OpenAI if drafts are on. Password fields are excluded from the capture. Nothing else is redacted. If your app shows regulated or sensitive data, decide whether those three places are allowed to hold it, and leave drafts off if OpenAI isn't.
 - **The reporter's name and email** go into the Linear issue and the Slack post.
 - **The page URL and browser string** go into both.
 - **With `steps` on**, the route, request endpoints with status and timing, error file paths and counts of clicks, inputs and scrolls go into both. Any path segment that is not plainly a word (letters and hyphens, or a version like `v2`) becomes `:id`: anything with a digit, a dot, an underscore, an @ or a percent sign, so numbers, UUIDs, tokens, record numbers and file names are all masked. Name-like slugs such as `/p/john-smith` are plain words, so they are masked only when an ownership registry is configured. With a registry, a word is masked unless it is a literal segment of one of the registry's route or endpoint globs (kept exactly as written, so `oauth2` and `export.csv` work), or, for a trailing wildcard such as `order*`, only that word and that word plus `s` (`order`, `orders`). Anything else the wildcard could match (`orders-john-smith`, a letters-only token) is masked, so write exact words: `/orders` and `/orders/*` rather than `/order*`. `rbug ownership check` warns about every partial wildcard. This happens in the browser and again on the server. A request that was cancelled (`AbortError`, XHR abort) is not recorded. Status 0 means a real network error. Cross-origin requests record the host only. Nothing is captured from query strings, request or response bodies, headers, element text or form values, and rBug's own requests are skipped.
