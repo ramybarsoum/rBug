@@ -304,6 +304,7 @@ const bugApp = createBugApp({
 
 - A role value is a Linear user id or an email. The primary is used, then the backup if the primary is deactivated in Linear, then the triage role. rBug reads your Linear users once every 10 minutes.
 - Without the `steps` feature the router only has the page route. It can find the component but not the layer, so components with several owners go to triage.
+- For Next.js App Router, `sources` can be written with or without route groups: `app/(protected)/orders/**` and `app/orders/**` both match `app/(protected)/orders/page.js`, and `app/**/orders/**` works too. Built chunk file names lose their hash, so `page-abc123.js` is seen as `page.js`.
 - The most specific glob wins (the one with the most literal characters). A trailing `/**` also matches the base path.
 - Component ids use lowercase letters, digits, dots, hyphens and underscores (`orders-list`), because they are stored in a signed issue block.
 - `loadOwnership` throws on unknown role references, duplicate component ids, a component with no owners, and a missing triage role. `createBugApp` runs the same check at startup.

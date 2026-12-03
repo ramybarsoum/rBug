@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Fixed stack-frame parsing and `sources` matching for Next.js App Router paths. Frames in route groups (`app/(protected)/concierge/page.tsx`), dynamic segments (`[id]`, `[...slug]`), parallel slots (`@modal`) and built chunk URLs (`/_next/static/chunks/app/(protected)/concierge/page-abc123.js`) now parse on the client and validate on the server. The origin, query, `_next/static/chunks/` prefix and content hash are removed, so that frame becomes `app/(protected)/concierge/page.js`. Only folder names appear, never the values of dynamic segments.
+- `sources` globs treat `(group)`, `[param]` and `@slot` as literal text, and a glob may be written with or without the route group: `app/(protected)/concierge/**`, `app/**/concierge/**` and `app/concierge/**` all match. If both the glob and the file name a group, the names must agree.
+
 ## 0.5.0
 
 Security and correctness fixes found in review:

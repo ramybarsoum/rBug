@@ -9,6 +9,9 @@ const BASE64ISH = /^[A-Za-z0-9+_=-]{24,}$/;
 
 export const ID_PLACEHOLDER = ':id';
 
+/** A Next.js parallel route slot such as "@modal". Not an email, and never a value. */
+const SLOT = /^@[A-Za-z][A-Za-z0-9_-]*$/;
+
 function isLooseIdSegment(segment: string): boolean {
   return (
     NUMERIC.test(segment) ||
@@ -16,7 +19,7 @@ function isLooseIdSegment(segment: string): boolean {
     LONG_HEX.test(segment) ||
     BASE64ISH.test(segment) ||
     // Emails and percent-encoded values in a path are data, not structure.
-    segment.includes('@') ||
+    (segment.includes('@') && !SLOT.test(segment)) ||
     segment.includes('%')
   );
 }
@@ -121,6 +124,17 @@ export function normalizeRoute(urlOrPath: string, pageOrigin = 'http://localhost
 }
 
 /** Turns a stack-frame URL into a repo-like path: no origin, query, fragment or bundler prefix. */
+/** Build prefixes in front of the source path: Next.js chunk URLs and server output folders. */
+const BUILD_PREFIX = /^(?:\.?next\/(?:static\/chunks|server)\/|_next\/(?:static\/chunks|server)\/)/;
+/** Content hash in a built file name: "page-abc123.js", "page-0123456789abcdef.js", "chunk.9f8e7d6c5b.js". */
+const FILE_HASH = /(?:-(?=[a-z0-9]*\d)[a-z0-9]{6,}|-[a-f0-9]{8,}|\.[a-f0-9]{8,})(?=\.[a-z0-9]+$)/i;
+
+/**
+ * Turns a stack-frame location into a repo-like path: no origin, query, fragment, bundler prefix, build
+ * folder or content hash. Next.js route groups "(group)", parallel slots "@slot" and dynamic segments
+ * "[id]" and "[...slug]" are kept as written. Those are folder names, and a value for a dynamic segment
+ * never appears in a file path.
+ */
 export function normalizeFrameFile(raw: string): string | null {
   let file = raw.split(/[?#]/)[0] ?? '';
   file = file
@@ -128,24 +142,37 @@ export function normalizeFrameFile(raw: string): string | null {
     .replace(/^webpack:\/\/[^/]*\//, '')
     .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '')
     .replace(/^(?:\.\/)+/, '')
-    .replace(/^\/+/, '');
+    .replace(/^\/+/, '')
+    .replace(BUILD_PREFIX, '')
+    .replace(FILE_HASH, '');
   if (!file || /\s/.test(file) || file.length > 200) return null;
   return normalizeFramePath(file).slice(1);
 }
 
-const FRAME = /\(?([^\s()]+?):(\d+):\d+\)?$/;
+const LINE_COL = /:(\d+):\d+\)?$/;
+
+/** The location part of one stack row: V8 "at fn (loc:1:2)" and "at loc:1:2", Firefox and Safari "fn@loc:1:2". */
+function frameLocation(row: string): { location: string; line: number } | null {
+  const m = LINE_COL.exec(row);
+  if (!m || row.includes('<anonymous>')) return null;
+  let location = row.slice(0, m.index);
+  // Group folders such as "(protected)" are never preceded by a space, so " (" marks the call site.
+  const paren = location.lastIndexOf(' (');
+  if (paren !== -1) location = location.slice(paren + 2);
+  else location = location.replace(/^at\s+/, '').replace(/^.*?@(?=[a-z][a-z0-9+.-]*:\/\/|\/)/i, '');
+  return { location: location.trim(), line: Number(m[1]) };
+}
 
 /** At most `max` frames as file and line. No function names, no messages. */
 export function parseFrames(stack: string | undefined, max = 5): Array<{ file: string; line: number }> {
   const frames: Array<{ file: string; line: number }> = [];
   for (const row of (stack ?? '').split('\n')) {
     if (frames.length >= max) break;
-    const match = FRAME.exec(row.trim());
-    if (!match || row.includes('<anonymous>')) continue;
-    // Safari and Firefox write "name@https://..."; drop the function name.
-    const file = normalizeFrameFile(match[1]!.replace(/^.*?@(?=[a-z][a-z0-9+.-]*:\/\/|\/)/i, ''));
+    const parsed = frameLocation(row.trim());
+    if (!parsed) continue;
+    const file = normalizeFrameFile(parsed.location);
     if (!file || file.includes('node_modules')) continue;
-    frames.push({ file, line: Number(match[2]) });
+    frames.push({ file, line: parsed.line });
   }
   return frames;
 }

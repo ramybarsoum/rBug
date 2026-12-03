@@ -156,3 +156,20 @@ test('the server masks identifiers of any shape and, with path words, unknown wo
   const strict = parseEvidence(sent, { windowMs: 60_000, maxEvents: 200, pathWords: ['api', 'patients', 'p', 'files'] });
   expect(strict.ok && strict.evidence.events.map((e) => e.type === 'request' ? e.endpoint : '')).toEqual(['', '/api/patients/:id/:id', '/files/:id']);
 });
+
+test('accepts Next.js frame paths and re-normalizes the raw chunk URL a client might send', () => {
+  const sent = evidence({
+    type: 'error', offset_ms: -1, message_hash: 'abcdef0123456789',
+    frames: [
+      { file: 'app/(protected)/concierge/[id]/page.tsx', line: 4 },
+      { file: 'https://app.example/_next/static/chunks/app/@modal/(.)photo/page-abc123.js?x=1', line: 9 },
+    ],
+  });
+  const parsed = parseEvidence(sent);
+  expect(parsed.ok && parsed.evidence.events[0]).toMatchObject({
+    frames: [
+      { file: 'app/(protected)/concierge/[id]/page.tsx', line: 4 },
+      { file: 'app/@modal/(.)photo/page.js', line: 9 },
+    ],
+  });
+});

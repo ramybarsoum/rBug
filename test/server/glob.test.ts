@@ -29,3 +29,22 @@ test('source patterns match at any directory depth and ignore leading ./ and /',
 test('specificity counts literal characters', () => {
   expect(specificity('/concierge/**')).toBeGreaterThan(specificity('/**'));
 });
+
+test.each([
+  ['app/(protected)/concierge/**', 'app/(protected)/concierge/page.js', true],
+  ['app/**/concierge/**', 'app/(protected)/concierge/page.js', true],
+  ['app/concierge/**', 'app/(protected)/concierge/page.js', true],
+  ['app/(protected)/concierge/**', 'app/concierge/page.js', true],
+  ['app/(marketing)/concierge/**', 'app/(protected)/concierge/page.js', false],
+  ['app/(protected)/concierge/[id]/**', 'app/(protected)/concierge/[id]/page.js', true],
+  ['app/(protected)/concierge/*/page.js', 'app/(protected)/concierge/[id]/page.js', true],
+  ['app/docs/[...slug]/*', 'app/docs/[...slug]/page.js', true],
+  ['app/@modal/**', 'app/@modal/(.)photo/page.js', true],
+  ['app/photo/**', 'app/@modal/(.)photo/page.js', false],
+  ['app/**/photo/**', 'app/@modal/(.)photo/page.js', false],
+  ['app/@modal/(.)photo/**', 'app/@modal/(.)photo/page.js', true],
+  ['app/pricing/**', 'app/(marketing)/pricing/page.js', true],
+  ['app/billing/**', 'app/(protected)/concierge/page.js', false],
+] as const)('sourceMatch(%s, %s) is %s', (glob, file, expected) => {
+  expect(sourceMatch(glob, file)).toBe(expected);
+});

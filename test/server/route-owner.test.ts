@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { summarizeEvidence, type Evidence, type EvidenceEvent } from '../../src/server/evidence.js';
+import { parseEvidence, summarizeEvidence, type Evidence, type EvidenceEvent } from '../../src/server/evidence.js';
 import type { OwnershipRegistry } from '../../src/server/ownership.js';
 import { routeOwner } from '../../src/server/route-owner.js';
 import { registry } from './registry-fixture.js';
@@ -154,4 +154,25 @@ test('an endpoint breaks a tie between components that both claim the page', () 
   const decision = routeOwner(r, ev, { text });
   expect(decision.componentId).toBe('billing');
   expect(decision.signals[0]).toBe('component:endpoint');
+});
+
+test('a JS error in a Next.js route-group chunk routes to the concierge frontend owner', () => {
+  const r = structuredClone(registry);
+  r.components[0]!.match = { routes: ['/concierge/**'], sources: ['app/(protected)/concierge/**'] };
+  const parsed = parseEvidence({
+    version: 1, window_ms: 60_000,
+    events: [{
+      type: 'error', offset_ms: -1000, message_hash: 'abcdef0123456789',
+      frames: [{ file: 'https://app.example/_next/static/chunks/app/(protected)/concierge/page-abc123.js?v=1', line: 10 }],
+    }],
+  });
+  expect(parsed.ok).toBe(true);
+  const ev = summarizeEvidence((parsed as { evidence: Evidence }).evidence);
+  for (const sources of [['app/(protected)/concierge/**'], ['app/**/concierge/**'], ['app/concierge/**']]) {
+    r.components[0]!.match.sources = sources;
+    const decision = routeOwner(r, ev, { text, route: '/somewhere-else' });
+    expect(decision).toMatchObject({ componentId: 'concierge-requests', layer: 'frontend', role: 'web-frontend' });
+    expect(decision.signals[0]).toBe('component:sources');
+    expect(decision.reason).toContain('JS error in app/(protected)/concierge/page.js:10');
+  }
 });
