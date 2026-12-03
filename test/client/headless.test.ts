@@ -6,7 +6,7 @@ import { registry } from '../server/registry-fixture.js';
 test('rbug/client exports everything the widget uses, with no framework', () => {
   for (const name of [
     'createRBugClient', 'RBugRequestError',
-    'captureScreenshot', 'normalizeImage', 'fileToBase64', 'editScreenshot', 'createScreenshotEditor', 'planEdit',
+    'captureScreenshot', 'normalizeImage', 'fileToBase64', 'editScreenshot', 'createScreenshotEditor', 'createAttachments', 'planEdit',
     'startEvidence', 'evidenceFromError', 'crashEvidence', 'parseFrames', 'hashMessage',
   ]) expect(typeof (client as Record<string, unknown>)[name], name).toBe('function');
   const api = client.createRBugClient({ endpoint: baseUrl });

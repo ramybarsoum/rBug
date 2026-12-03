@@ -5,9 +5,9 @@ import type {
 export type { BugAppClientConfig, BugReportBody, BugReportResult, FollowUpBody, MatchCandidate, MatchesBody };
 export { crashEvidence, evidenceFromError, hashMessage, parseFrames, startEvidence } from './evidence.js';
 export {
-  captureScreenshot, createScreenshotEditor, editScreenshot, fileToBase64, normalizeImage, planEdit,
+  captureScreenshot, createAttachments, createScreenshotEditor, editScreenshot, fileToBase64, normalizeImage, planEdit,
 } from './screenshot.js';
-export type { EditPlan, Rect, ScreenshotEdits, ScreenshotEditorOptions, ScreenshotEnv } from './screenshot.js';
+export type { Attachment, AttachmentsOptions, EditPlan, Rect, ScreenshotEdits, ScreenshotEditorOptions, ScreenshotEnv } from './screenshot.js';
 export type { ErrorEvidenceEvent, EvidenceCapture, StartEvidenceOptions } from './evidence.js';
 export type ReportScreenshot = NonNullable<BugReportBody['screenshots']>[number];
 

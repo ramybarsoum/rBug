@@ -199,3 +199,101 @@ test('the draft option can be decided at confirm time, as the widget does with t
   expect(await (await broken.confirm()).draft).toBeNull();
   expect(draft).toHaveBeenCalledTimes(1);
 });
+
+// ---- attachments: picked and captured images alike wait for their edit ----
+
+import { createAttachments } from '../../src/client/index.js';
+
+function setupAttachments(options: { max?: number; normalize?: (f: File) => Promise<File> } = {}) {
+  const draft = vi.fn(async (_shot: { base64: string; filename: string; mime: string }) => 'drafted text');
+  const attachments = createAttachments({
+    client: { draft }, draft: true, env: fakeEnv(source(60, 40)),
+    normalize: async (f) => f, ...options,
+  });
+  const picked = (name = 'picked.png') => new File(['picked-original-bytes'], name, { type: 'image/png' });
+  return { attachments, draft, picked };
+}
+
+test('a picked image is not attached, uploaded or drafted from until the edited image is confirmed', async () => {
+  const { attachments, draft, picked } = setupAttachments();
+  const original = picked();
+  expect(await attachments.addPicked([original])).toBe('');
+  expect(attachments.attached).toEqual([]);
+  expect(attachments.waiting).toBe(1);
+  expect(attachments.editor?.original).toBe(original);
+  expect(draft).not.toHaveBeenCalled();
+
+  attachments.editor!.addRedaction({ x: 0, y: 0, width: 10, height: 10 });
+  const { file, draft: drafting } = await attachments.confirm();
+  expect(attachments.attached.map((a) => a.file)).toEqual([file]);
+  expect(file).not.toBe(original);
+  const grid = await read(file);
+  expect(grid.pixels.filter((p) => p === 0)).toHaveLength(100);
+  expect(await fileToBase64(file)).not.toBe(await fileToBase64(original));
+  // A picked image is never sent for a draft, even with drafting on.
+  expect(await drafting).toBeNull();
+  expect(draft).not.toHaveBeenCalled();
+});
+
+test('a captured image is drafted from only after confirm, and from the edited bytes', async () => {
+  const { attachments, draft } = setupAttachments();
+  const captured = new File(['captured-original-bytes'], 'bug-screenshot.png', { type: 'image/png' });
+  attachments.addCaptured(captured);
+  expect(attachments.attached).toEqual([]);
+  expect(draft).not.toHaveBeenCalled();
+  attachments.editor!.setCrop({ x: 0, y: 0, width: 30, height: 20 });
+  const { file, draft: drafting } = await attachments.confirm();
+  expect(await drafting).toBe('drafted text');
+  expect(draft.mock.calls[0]![0].base64).toBe(await fileToBase64(file));
+  expect(draft.mock.calls[0]![0].base64).not.toBe(await fileToBase64(captured));
+});
+
+test('several picked images are edited one after another and only edited files are attached', async () => {
+  const { attachments, picked } = setupAttachments();
+  await attachments.addPicked([picked('a.png'), picked('b.png'), picked('c.png')]);
+  expect(attachments.waiting).toBe(3);
+  attachments.remove();
+  expect(attachments.waiting).toBe(2);
+  const first = await attachments.confirm();
+  const second = await attachments.confirm();
+  expect(attachments.waiting).toBe(0);
+  expect(attachments.editor).toBeNull();
+  expect(attachments.attached.map((a) => a.file.name)).toEqual([first.file.name, second.file.name]);
+  for (const { file } of attachments.attached) expect(await read(file)).toMatchObject({ width: 60, height: 40 });
+});
+
+test('the limit counts images waiting as well as attached, and bad files are reported without attaching anything', async () => {
+  const { attachments, picked } = setupAttachments({ max: 2 });
+  expect(await attachments.addPicked([picked('a.png'), picked('b.png'), picked('c.png')])).toBe('You can attach up to 2 screenshots.');
+  expect(attachments.waiting).toBe(2);
+  expect(attachments.slots).toBe(0);
+  await attachments.confirm();
+  attachments.removeAttached(attachments.attached[0]!.id);
+  expect(attachments.slots).toBe(1);
+
+  const picky = setupAttachments({ normalize: async () => { throw new Error('Choose a PNG, JPEG or WebP screenshot.'); } });
+  expect(await picky.attachments.addPicked([picky.picked('x.gif')])).toBe('Choose a PNG, JPEG or WebP screenshot.');
+  expect(picky.attachments.waiting).toBe(0);
+  expect(picky.attachments.attached).toEqual([]);
+});
+
+test('a failed confirm attaches nothing and leaves the image waiting', async () => {
+  const { attachments, picked } = setupAttachments();
+  await attachments.addPicked([picked()]);
+  attachments.editor!.setCrop({ x: 900, y: 900, width: 5, height: 5 });
+  await expect(attachments.confirm()).rejects.toThrow('empty');
+  expect(attachments.attached).toEqual([]);
+  expect(attachments.waiting).toBe(1);
+  attachments.editor!.reset();
+  await attachments.confirm();
+  expect(attachments.attached).toHaveLength(1);
+});
+
+test('clear forgets everything after a report is sent', async () => {
+  const { attachments, picked } = setupAttachments();
+  await attachments.addPicked([picked('a.png'), picked('b.png')]);
+  await attachments.confirm();
+  attachments.clear();
+  expect(attachments.attached).toEqual([]);
+  expect(attachments.waiting).toBe(0);
+});

@@ -5,8 +5,9 @@ import type { ChangeEvent, CSSProperties, FormEvent, MouseEventHandler, ReactNod
 import { createRBugClient, RBugRequestError, type BugReportBody, type BugReportResult, type BugAppClientConfig, type MatchCandidate } from '../client/index.js';
 import { startEvidence, type EvidenceCapture } from '../client/evidence.js';
 import type { Evidence } from '../server/evidence.js';
+import type { createScreenshotEditor } from '../client/screenshot.js';
 import {
-  captureScreenshot, createScreenshotEditor, fileToBase64, normalizeImage, type Rect,
+  captureScreenshot, createAttachments, fileToBase64, type Rect,
 } from '../client/screenshot.js';
 
 export interface ReportBugTriggerProps {
@@ -35,7 +36,6 @@ const fallback: BugAppClientConfig = {
   draft: false,
   features: { steps: false, duplicates: false, followUps: false, linearSync: false },
 };
-const maxScreenshots = 5;
 const maxLength = 10_000;
 
 const color = 'var(--rbug-fg, var(--bug-app-fg, light-dark(#202124, #f3f4f6)))';
@@ -168,13 +168,14 @@ function Thumbnail({ file, remove }: { file: File; remove: () => void }) {
   );
 }
 
-function ScreenshotEditor({ file, session, onDone, onRemove, onCancel }: {
-  file: File;
-  session: ReportSession;
-  onDone: (file: File, draft: Promise<string | null>) => void;
-  onRemove: () => void;
+function ScreenshotEditor({ editor, confirm, remove, onCancel }: {
+  editor: ReturnType<typeof createScreenshotEditor>;
+  /** Attaches the edited image. Nothing is attached before this runs. */
+  confirm: () => Promise<void>;
+  remove: () => void;
   onCancel: () => void;
 }) {
+  const file = editor.original;
   const [url, setUrl] = useState('');
   const [mode, setMode] = useState<'crop' | 'redact'>('redact');
   const [drag, setDrag] = useState<{ from: { x: number; y: number }; to: { x: number; y: number } } | null>(null);
@@ -182,12 +183,6 @@ function ScreenshotEditor({ file, session, onDone, onRemove, onCancel }: {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const image = useRef<HTMLImageElement>(null);
-  const editor = useRef(createScreenshotEditor(file, {
-    client: session.client,
-    signal: session.controller.signal,
-    // Asked at confirm time, so the draft starts only after the user is done and uses the edited image.
-    draft: async () => (await session.config).draft,
-  }));
 
   useEffect(() => {
     const objectUrl = URL.createObjectURL(file);
@@ -222,8 +217,8 @@ function ScreenshotEditor({ file, session, onDone, onRemove, onCancel }: {
     const rect = rectOf(drag.from, drag.to);
     setDrag(null);
     if (rect.width < 4 || rect.height < 4) return;
-    if (mode === 'crop') editor.current.setCrop(rect);
-    else editor.current.addRedaction(rect);
+    if (mode === 'crop') editor.setCrop(rect);
+    else editor.addRedaction(rect);
     refresh((n) => n + 1);
   }
 
@@ -231,15 +226,14 @@ function ScreenshotEditor({ file, session, onDone, onRemove, onCancel }: {
     setBusy(true);
     setProblem('');
     try {
-      const { file: edited, draft } = await editor.current.confirm();
-      onDone(edited, draft);
+      await confirm();
     } catch (cause) {
       setProblem(cause instanceof Error ? cause.message : 'Could not prepare screenshot.');
       setBusy(false);
     }
   }
 
-  const edits = editor.current.edits;
+  const edits = editor.edits;
   return (
     <div data-rbug-slot="form" style={{ display: 'grid', gap: '0.75rem' }}>
       <p style={{ margin: 0 }}>
@@ -252,9 +246,9 @@ function ScreenshotEditor({ file, session, onDone, onRemove, onCancel }: {
         <button type="button" style={button} aria-pressed={mode === 'redact'} onClick={() => setMode('redact')}
           data-rbug-slot="secondary">Redact</button>
         <button type="button" style={button} data-rbug-slot="secondary" disabled={!edits.redact?.length}
-          onClick={() => { editor.current.undoRedaction(); refresh((n) => n + 1); }}>Undo box</button>
+          onClick={() => { editor.undoRedaction(); refresh((n) => n + 1); }}>Undo box</button>
         <button type="button" style={button} data-rbug-slot="secondary" disabled={!edits.crop && !edits.redact?.length}
-          onClick={() => { editor.current.reset(); refresh((n) => n + 1); }}>Reset</button>
+          onClick={() => { editor.reset(); refresh((n) => n + 1); }}>Reset</button>
       </div>
       <small>{mode === 'crop' ? 'Drag to choose the area to keep.' : 'Drag to draw a black box. Add as many as you need.'}</small>
       <div
@@ -275,7 +269,7 @@ function ScreenshotEditor({ file, session, onDone, onRemove, onCancel }: {
         <button type="button" data-rbug-slot="submit" style={{ ...button, borderColor: 'var(--rbug-accent, var(--bug-app-accent, #2459a6))' }}
           disabled={busy} onClick={() => { void done(); }}>{busy ? 'Preparing' : 'Done'}</button>
         <button type="button" data-rbug-slot="secondary" style={button} disabled={busy}
-          onClick={() => { editor.current.remove(); onRemove(); }}>Remove screenshot</button>
+          onClick={remove}>Remove screenshot</button>
         <button type="button" data-rbug-slot="secondary" style={button} disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </div>
@@ -296,11 +290,20 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   const [area, setArea] = useState('');
   const [description, setDescription] = useState('');
   const [expected, setExpected] = useState('');
-  const nextShotId = useRef(1);
-  // The captured screenshot waits here until the user has cropped or redacted it and confirmed. Until then
-  // it is not attached, not uploaded and not drafted from.
-  const [pending, setPending] = useState<File | null>(session.screenshot ?? null);
-  const [shots, setShots] = useState<Array<{ id: number; file: File }>>([]);
+  // Every image, captured or picked, waits for its crop and redact step. Only edited images are ever
+  // attached, uploaded or drafted from, and only after the person confirms them.
+  const [attachments] = useState(() => {
+    const list = createAttachments({
+      client: session.client,
+      signal: session.controller.signal,
+      draft: async () => (await session.config).draft,
+    });
+    if (session.screenshot) list.addCaptured(session.screenshot);
+    return list;
+  });
+  const [, rerender] = useState(0);
+  const refreshAttachments = () => rerender((n) => n + 1);
+  const shots = attachments.attached;
   const addingFiles = useRef(false);
   const [adding, setAdding] = useState(false);
   const [attachmentMessage, setAttachmentMessage] = useState('');
@@ -312,7 +315,9 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   const [similar, setSimilar] = useState<MatchCandidate[]>([]);
   const checkedSimilar = useRef(false);
   const [followUp, setFollowUp] = useState('');
-  const [followUpShots, setFollowUpShots] = useState<File[]>([]);
+  // Follow-up screenshots go through the same crop and redact step. A draft is never requested for them.
+  const [followUpFiles] = useState(() => createAttachments({ draft: false }));
+  const followUpShots = followUpFiles.attached;
   const [followUpState, setFollowUpState] = useState<'idle' | 'sending' | 'sent'>('idle');
   const [followUpError, setFollowUpError] = useState('');
 
@@ -340,9 +345,9 @@ function ReportDialog({ session, close, onSubmitted, className }: {
     return () => { mounted = false; };
   }, [session]);
 
-  function screenshotConfirmed(file: File, draft: Promise<string | null>) {
-    setShots([{ id: 0, file }]);
-    setPending(null);
+  async function confirmScreenshot() {
+    const { draft } = await attachments.confirm();
+    refreshAttachments();
     setDrafting(true);
     void draft.then((text) => {
       if (session.controller.signal.aborted) return;
@@ -360,26 +365,12 @@ function ReportDialog({ session, close, onSubmitted, className }: {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
     if (!files.length || addingFiles.current) return;
-
-    const slots = maxScreenshots - shots.length;
-    const limitMessage = 'You can attach up to 5 screenshots.';
-    setAttachmentMessage(files.length >= slots ? limitMessage : '');
-    if (slots === 0) return;
-
     addingFiles.current = true;
     setAdding(true);
-    const results = await Promise.allSettled(files.slice(0, slots).map(normalizeImage));
+    const message = await attachments.addPicked(files);
     if (session.controller.signal.aborted) return;
-    const added = results.flatMap((outcome) =>
-      outcome.status === 'fulfilled' ? [{ id: nextShotId.current++, file: outcome.value }] : [],
-    );
-    setShots((current) => [...current, ...added]);
-    const failure = results.find((outcome) => outcome.status === 'rejected');
-    if (failure) {
-      const reason = failure.reason instanceof Error && !(failure.reason instanceof DOMException)
-        ? failure.reason.message : 'Could not read screenshot.';
-      setAttachmentMessage(files.length > slots ? `${reason} ${limitMessage}` : reason);
-    }
+    setAttachmentMessage(message);
+    refreshAttachments();
     addingFiles.current = false;
     setAdding(false);
   }
@@ -439,7 +430,7 @@ function ReportDialog({ session, close, onSubmitted, className }: {
         session.clearEvidence();
         setResult(data);
         setSimilar([]);
-        setShots([]);
+        attachments.clear();
       }
     } catch (cause) {
       if (!session.controller.signal.aborted) {
@@ -456,12 +447,10 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   async function addFollowUpShots(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
-    const results = await Promise.allSettled(files.slice(0, maxScreenshots - followUpShots.length).map(normalizeImage));
+    const message = await followUpFiles.addPicked(files);
     if (session.controller.signal.aborted) return;
-    setFollowUpShots((current) => [
-      ...current,
-      ...results.flatMap((outcome) => outcome.status === 'fulfilled' ? [outcome.value] : []),
-    ]);
+    setFollowUpError(message);
+    refreshAttachments();
   }
 
   async function sendFollowUp(event: FormEvent<HTMLFormElement>) {
@@ -473,14 +462,14 @@ function ReportDialog({ session, close, onSubmitted, className }: {
       await session.client.followUp({
         issue: result.linear_issue_id,
         detail: followUp,
-        screenshots: await Promise.all(followUpShots.map(async (file) => ({
+        screenshots: await Promise.all(followUpShots.map(async ({ file }) => ({
           base64: await fileToBase64(file), filename: file.name, mime: file.type,
         }))),
       }, session.controller.signal);
       if (session.controller.signal.aborted) return;
       setFollowUpState('sent');
       setFollowUp('');
-      setFollowUpShots([]);
+      followUpFiles.clear();
     } catch (cause) {
       if (session.controller.signal.aborted) return;
       setFollowUpState('idle');
@@ -517,7 +506,15 @@ function ReportDialog({ session, close, onSubmitted, className }: {
             {result.joined_existing && <p>Added to the existing report.</p>}
             {result.partial_error && <p>{result.partial_error}</p>}
             {config.features.followUps && result.linear_issue_id && !result.joined_existing && (
-              followUpState === 'sent' ? <p role="status">Details added.</p> : (
+              followUpState === 'sent' ? <p role="status">Details added.</p> : followUpFiles.editor ? (
+                <ScreenshotEditor
+                  key={`f${followUpFiles.attached.length}:${followUpFiles.waiting}`}
+                  editor={followUpFiles.editor}
+                  confirm={async () => { await followUpFiles.confirm(); refreshAttachments(); }}
+                  remove={() => { followUpFiles.remove(); refreshAttachments(); }}
+                  onCancel={() => { while (followUpFiles.editor) followUpFiles.remove(); refreshAttachments(); }}
+                />
+              ) : (
                 <form data-rbug-slot="form" onSubmit={sendFollowUp} style={{ display: 'grid', gap: '0.5rem', marginBottom: '0.75rem' }}>
                   <label data-rbug-slot="field" style={field}>
                     Add more detail
@@ -541,12 +538,12 @@ function ReportDialog({ session, close, onSubmitted, className }: {
             )}
             <button type="button" data-rbug-slot="secondary" style={button} onClick={closeDialog}>Close</button>
           </>
-        ) : pending ? (
+        ) : attachments.editor ? (
           <ScreenshotEditor
-            file={pending}
-            session={session}
-            onDone={screenshotConfirmed}
-            onRemove={() => setPending(null)}
+            key={`r${attachments.attached.length}:${attachments.waiting}`}
+            editor={attachments.editor}
+            confirm={confirmScreenshot}
+            remove={() => { attachments.remove(); refreshAttachments(); }}
             onCancel={closeDialog}
           />
         ) : similar.length > 0 ? (
@@ -606,7 +603,8 @@ function ReportDialog({ session, close, onSubmitted, className }: {
               <div style={actions}>
                 {shots.map(({ id, file }) => (
                   <Thumbnail key={id} file={file} remove={() => {
-                    setShots((current) => current.filter((shot) => shot.id !== id));
+                    attachments.removeAttached(id);
+                    refreshAttachments();
                     setAttachmentMessage('');
                   }} />
                 ))}

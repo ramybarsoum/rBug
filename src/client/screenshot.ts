@@ -242,3 +242,88 @@ export function createScreenshotEditor(original: File, options: ScreenshotEditor
     },
   };
 }
+
+export interface Attachment {
+  id: number;
+  /** The edited image. Never an original. */
+  file: File;
+}
+
+export interface AttachmentsOptions extends ScreenshotEditorOptions {
+  /** Most images that can be attached or waiting to be edited at once. Default 5. */
+  max?: number;
+  /** Prepares a picked file before editing (type check, resize). Default: `normalizeImage`. */
+  normalize?: (file: File) => Promise<File>;
+}
+
+/**
+ * The attached images of one report, with one rule: every image, captured or picked from a file chooser, waits
+ * for its crop and redact step. Nothing is attached until `confirm()` renders the edited image, so
+ * `attached` only ever holds edited files. Only those go into `submit`. Only a captured image is drafted
+ * from, and only after it is confirmed. A picked image is never sent for a draft.
+ */
+export function createAttachments(options: AttachmentsOptions = {}) {
+  const max = options.max ?? 5;
+  const normalize = options.normalize ?? normalizeImage;
+  let nextId = 0;
+  let attached: Attachment[] = [];
+  let waiting: Array<{ file: File; draft: boolean; editor: ReturnType<typeof createScreenshotEditor> }> = [];
+
+  const queue = (file: File, draft: boolean) => {
+    waiting = [...waiting, {
+      file, draft,
+      editor: createScreenshotEditor(file, { ...options, draft: draft ? options.draft : false }),
+    }];
+  };
+
+  return {
+    /** Edited images, ready to send. */
+    get attached(): readonly Attachment[] { return attached; },
+    /** The image waiting for its edit, or null. */
+    get editor() { return waiting[0]?.editor ?? null; },
+    /** How many images are waiting, including the current one. */
+    get waiting() { return waiting.length; },
+    /** Room left for more images. */
+    get slots() { return Math.max(0, max - attached.length - waiting.length); },
+    /** Queues an auto-captured screenshot. It may be drafted from after it is confirmed. */
+    addCaptured(file: File): void {
+      if (this.slots > 0) queue(file, true);
+    },
+    /**
+     * Prepares picked files and queues them for editing. Returns a message for anything that was skipped
+     * (too many, wrong type). Nothing is attached yet.
+     */
+    async addPicked(files: File[]): Promise<string> {
+      const room = this.slots;
+      const results = await Promise.allSettled(files.slice(0, room).map(normalize));
+      let message = files.length > room ? `You can attach up to ${max} screenshots.` : '';
+      for (const outcome of results) {
+        if (outcome.status === 'fulfilled') queue(outcome.value, false);
+        else if (!message) message = outcome.reason instanceof Error ? outcome.reason.message : 'Could not read screenshot.';
+      }
+      return message;
+    },
+    /** Confirms the current image. Its edited file is attached. Returns it with its draft, if one was asked for. */
+    async confirm(): Promise<{ file: File; draft: Promise<string | null> }> {
+      const current = waiting[0];
+      if (!current) throw new Error('There is no screenshot to confirm.');
+      const confirmed = await current.editor.confirm();
+      waiting = waiting.slice(1);
+      attached = [...attached, { id: nextId++, file: confirmed.file }];
+      return confirmed;
+    },
+    /** Drops the image that is waiting. */
+    remove(): void {
+      waiting[0]?.editor.remove();
+      waiting = waiting.slice(1);
+    },
+    removeAttached(id: number): void {
+      attached = attached.filter((a) => a.id !== id);
+    },
+    /** After sending: forget everything. */
+    clear(): void {
+      attached = [];
+      waiting = [];
+    },
+  };
+}

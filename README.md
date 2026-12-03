@@ -190,7 +190,7 @@ Modules add three more calls, each only when `config.features` says it is on:
 | Load the settings | `createRBugClient().getConfig()` returns `tiers`, `draft` and `features` |
 | Start the trail (steps) | `startEvidence({ ...config.features.steps, ignorePath: '/api/bug-report' })`, then `capture.markOpened(trigger)` and `capture.snapshot()` when the report opens, `capture.clear()` after sending, `capture.stop()` on unmount |
 | Capture the screen | `captureScreenshot()` returns a PNG `File` |
-| Let people cut out private details | `createScreenshotEditor(file, { client, draft: config.draft })`, or the pure `editScreenshot(image, { crop, redact })` |
+| Let people cut out private details | `createAttachments({ client, draft: config.draft })` for every image (captured and picked), or one at a time with `createScreenshotEditor(file, ...)` and the pure `editScreenshot(image, { crop, redact })` |
 | Draft a description | `client.draft(...)`. The editor does it for you, after `confirm()` |
 | Look for duplicates (duplicates) | `client.matches({ route, description })`. Offer "Same problem" only on candidates with `joinable: true` |
 | Send | `client.submit({ tier, what_happened, ..., evidence, duplicate_of })` |
@@ -198,7 +198,7 @@ Modules add three more calls, each only when `config.features` says it is on:
 
 ```ts
 import {
-  createRBugClient, captureScreenshot, createScreenshotEditor, startEvidence, fileToBase64,
+  createRBugClient, captureScreenshot, createAttachments, startEvidence, fileToBase64,
 } from 'rbug/client';
 
 const rbug = createRBugClient();
@@ -208,14 +208,17 @@ const trail = config.features.steps ? startEvidence({ ...config.features.steps, 
 // When the person opens your dialog:
 trail?.markOpened(triggerElement);
 const evidence = trail?.snapshot();
-const editor = createScreenshotEditor(await captureScreenshot(), { client: rbug, draft: config.draft });
+const images = createAttachments({ client: rbug, draft: config.draft });
+images.addCaptured(await captureScreenshot());
+// Files from your own file picker go through the same step: await images.addPicked(files);
+const editor = images.editor!;
 
 // Show editor.original in your own crop and redact UI. Feed it rectangles in image pixels:
 editor.setCrop({ x: 0, y: 0, width: 900, height: 500 });
 editor.addRedaction({ x: 120, y: 80, width: 200, height: 24 });
 
-// Nothing has been uploaded or drafted yet. Confirm renders the edited image and starts the draft from it:
-const { file, draft } = await editor.confirm();
+// Nothing is attached, uploaded or drafted yet. Confirm renders the edited image, attaches it and starts the draft from it:
+const { draft } = await images.confirm();
 const description = (await draft) ?? '';
 
 const result = await rbug.submit({
@@ -224,12 +227,14 @@ const result = await rbug.submit({
   current_url: location.href,
   user_agent: navigator.userAgent,
   evidence,
-  screenshots: [{ base64: await fileToBase64(file), filename: file.name, mime: file.type }],
+  screenshots: await Promise.all(images.attached.map(async ({ file }) => ({ base64: await fileToBase64(file), filename: file.name, mime: file.type }))),
 });
 trail?.clear();
 ```
 
-`editScreenshot` draws the image on a canvas and flattens it, so cropped away and blacked out pixels are not in the bytes. They are not hidden under an overlay. The built-in dialog does the same: after the capture it shows a crop and redact step, and the screenshot is attached, uploaded and sent to the draft only after the person presses Done.
+**Every image must pass through `editScreenshot` before it is submitted**, whether you captured it or the person picked it from a file chooser, and for follow-ups too. `createAttachments` enforces this: `attached` only ever holds edited files, nothing is in it until `confirm()`, and a picked image is never sent for a draft. If you build your own flow, do not put an unedited `File` into `screenshots`.
+
+`editScreenshot` draws the image on a canvas and flattens it, so cropped away and blacked out pixels are not in the bytes. They are not hidden under an overlay. The built-in dialog does the same for every image, including ones added with the file picker and follow-up screenshots: each shows a crop and redact step, and it is attached, uploaded and sent to the draft (captured image only) only after the person presses Done.
 
 ## Add reporting to a desktop or mobile app
 
@@ -421,7 +426,7 @@ To skip some reports, such as automatic crash reports, pass `features: { generat
 
 Read this before you turn it on.
 
-- **Screenshots contain whatever is on screen.** The dialog shows a crop and redact step right after the capture, and nothing is attached, uploaded or sent for a draft until the person confirms the edited image. They go to Linear and Slack, and to OpenAI if drafts are on. Password fields are excluded from the capture. Nothing else is redacted. If your app shows regulated or sensitive data, decide whether those three places are allowed to hold it, and leave drafts off if OpenAI isn't.
+- **Screenshots contain whatever is on screen.** The dialog shows a crop and redact step for every image, whether captured or picked from a file chooser (and for follow-up screenshots), and nothing is attached, uploaded or sent for a draft until the person confirms the edited image. They go to Linear and Slack, and to OpenAI if drafts are on. Password fields are excluded from the capture. Nothing else is redacted. If your app shows regulated or sensitive data, decide whether those three places are allowed to hold it, and leave drafts off if OpenAI isn't.
 - **The reporter's name and email** go into the Linear issue and the Slack post.
 - **The page URL and browser string** go into both.
 - **With `steps` on**, the route, request endpoints with status and timing, error file paths and counts of clicks, inputs and scrolls go into both. Any path segment that is not plainly a word (letters and hyphens, or a version like `v2`) becomes `:id`: anything with a digit, a dot, an underscore, an @ or a percent sign, so numbers, UUIDs, tokens, record numbers and file names are all masked. Name-like slugs such as `/p/john-smith` are plain words, so they are masked only when an ownership registry is configured. With a registry, a word is masked unless it is a literal segment of one of the registry's route or endpoint globs (kept exactly as written, so `oauth2` and `export.csv` work), or, for a trailing wildcard such as `order*`, only that word and that word plus `s` (`order`, `orders`). Anything else the wildcard could match (`orders-john-smith`, a letters-only token) is masked, so write exact words: `/orders` and `/orders/*` rather than `/order*`. `rbug ownership check` warns about every partial wildcard. This happens in the browser and again on the server. A request that was cancelled (`AbortError`, XHR abort) is not recorded. Status 0 means a real network error. Cross-origin requests record the host only. Nothing is captured from query strings, request or response bodies, headers, element text or form values, and rBug's own requests are skipped.
