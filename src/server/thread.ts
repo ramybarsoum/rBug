@@ -19,6 +19,8 @@ export interface IssueMeta {
   /** HMAC of the issue id and the reporter id. Present when follow-ups or duplicates are on. */
   reporterRef: string | null;
   componentId: string | null;
+  /** Host-supplied account of the reporter, such as an organization id. Signed, so it cannot be edited in. */
+  accountId?: string | null;
 }
 
 const HEADING = '## rBug metadata';
@@ -29,7 +31,27 @@ function permalink(ref: ThreadRef, workspaceUrl: string): string {
   return `${workspaceUrl.replace(/\/$/, '')}/archives/${ref.channelId}/p${ref.threadTs.replace('.', '')}`;
 }
 
+const b64url = (text: string) => {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+const fromB64url = (text: string): string | null => {
+  try {
+    const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+    return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+};
+
+/** Account ids are stored base64url encoded, so any id the host uses fits the block. */
+export const MAX_ACCOUNT_ID = 128;
+
 function canonical(issueId: string, m: IssueMeta): string {
+  // The account is appended only when present, so blocks written before accounts existed still verify.
+  const account = m.accountId ? [`acct:${b64url(m.accountId)}`] : [];
   return [
     'rbug-meta-v1',
     issueId,
@@ -38,6 +60,7 @@ function canonical(issueId: string, m: IssueMeta): string {
     m.thread?.reporterSlackId ?? '',
     m.componentId ?? '',
     m.reporterRef ?? '',
+    ...account,
   ].join('|');
 }
 
@@ -61,6 +84,7 @@ export async function appendMeta(
   }
   if (clean.componentId && !new RegExp(`^${COMPONENT}$`).test(clean.componentId)) clean.componentId = null;
   if (clean.componentId) lines.push(`**Component:** \`${clean.componentId}\``);
+  if (clean.accountId) lines.push(`**Account:** \`${b64url(clean.accountId)}\``);
   if (clean.reporterRef) lines.push(`**rBug reporter ref:** \`${clean.reporterRef}\``);
   lines.push(`**rBug signature:** \`${await hmacHex(key, canonical(issueId, clean))}\``);
   return `${description.trimEnd()}\n\n---\n\n${lines.join('\n')}`;
@@ -96,6 +120,9 @@ export async function readMeta(
     reporterRef: field(block, 'rBug reporter ref', '[a-f0-9]{64}'),
     componentId: field(block, 'Component', COMPONENT),
   };
+  const account = field(block, 'Account', '[A-Za-z0-9_-]+');
+  const accountId = account ? fromB64url(account) : null;
+  if (accountId) meta.accountId = accountId;
   // The first key signs new blocks. The rest are accepted for verification only, so a key can be rotated.
   for (const key of Array.isArray(keys) ? keys : [keys]) {
     if (constantTimeEqual(signature, await hmacHex(key, canonical(issueId, meta)))) return meta;
@@ -112,4 +139,23 @@ export function neutralize(text: string): string {
     /^([ \t]*)(\*\*(?:Slack|Reporter|rBug|Component|Severity|Page|URL|Browser|Layer|Assignee|Reason|Signals)\b|##\s*rBug|---\s*$)/gm,
     '$1\\$2',
   );
+}
+
+/**
+ * Reads the Slack thread from the unsigned block that rBug 0.4 and earlier, and some hosts' own
+ * integrations, wrote:
+ *
+ *     **Slack channel:** `C0123ABCD`
+ *     **Slack thread ts:** `1700000000.000100`
+ *
+ * Pass it as `features.linearSync.legacyThread` so status changes on issues filed before the signed block
+ * existed still reach their threads. The last occurrence wins, because the block is appended after the
+ * report text. rBug uses it only when the issue has no signed block, only for status sync, and only when
+ * the channel is the configured one.
+ */
+export function legacySlackThread(description: string): { channelId: string; threadTs: string } | null {
+  const last = (re: RegExp) => [...description.matchAll(re)].at(-1)?.[1] ?? null;
+  const channelId = last(/^\*\*Slack channel:\*\*\s+`([A-Z0-9]+)`\s*$/gm);
+  const threadTs = last(/^\*\*Slack thread ts:\*\*\s+`(\d{9,12}\.\d{4,8})`\s*$/gm);
+  return channelId && threadTs ? { channelId, threadTs } : null;
 }

@@ -9,9 +9,17 @@ export interface Reporter {
   name: string;
   /** Verified email. Used to mention the reporter in Slack when the bug is fixed. */
   email?: string | null;
+  /**
+   * The account this person belongs to, such as an organization id (at most 128 characters). Reports are
+   * stamped with it in the signed issue block. When set, duplicate matching and joining see only reports
+   * from the same account, in full, and never another account's. Without it, matching works as before.
+   */
+  accountId?: string;
 }
 
 export interface DuplicateCandidate {
+  /** The account that filed the report, from the signed block. Only reports from the reporter's own account reach canRead. */
+  accountId?: string | null;
   issueId: string;
   componentId: string | null;
   /** From the issue text, which anyone with Linear access can edit. A hint only, never proof of authorship. */
@@ -52,7 +60,14 @@ export interface FeaturesConfig {
   /** Let the original reporter add detail to a report. Needs Linear. Default off. */
   followUps?: boolean;
   /** Post Linear status changes to the Slack thread. Needs linear.webhookSecret. Default on when the secret is set. */
-  linearSync?: boolean;
+  linearSync?: boolean | {
+    /**
+     * Finds the Slack thread of an issue filed before rBug wrote a signed block. Used only by status sync,
+     * only for an issue with no signed block, and only when the thread's channel is `slack.channelId`.
+     * Use `legacySlackThread` for the common `**Slack channel:**` and `**Slack thread ts:**` block.
+     */
+    legacyThread?: (description: string) => { channelId: string; threadTs: string } | null;
+  };
 }
 
 export interface BugAppConfig {

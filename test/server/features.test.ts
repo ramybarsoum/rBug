@@ -1,10 +1,10 @@
 import { createHmac } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { createBugApp } from '../../src/server/index.js';
+import { createBugApp, legacySlackThread } from '../../src/server/index.js';
 import { registry } from './registry-fixture.js';
 import { isVagueTitle } from '../../src/server/titles.js';
 import {
-  baseUrl, channelId, issue, linear, post, rbugDescription, reporter, reporterRefFor, reporterSlackId,
+  accountBlock, baseUrl, channelId, issue, linear, post, rbugDescription, reporter, reporterRefFor, reporterSlackId,
   screenshot, setup, slackApi, threadTs, webhookSecret,
 } from './fixtures.js';
 
@@ -372,7 +372,7 @@ test('read gate: canRead true shows full text from any component, false hides th
   const { matches } = await (await ask(app)).json();
   expect(matches.map((m: { id: string }) => m.id)).toEqual(['1']);
   expect(matches[0]).toMatchObject({ redacted: false, title: expect.stringContaining('narrow') });
-  expect(seen[0]).toEqual([reporter.id, { issueId: '1', componentId: 'other-component', unverifiedReporterEmail: 'other@example.com' }]);
+  expect(seen[0]).toEqual([reporter.id, { issueId: '1', componentId: 'other-component', accountId: null, unverifiedReporterEmail: 'other@example.com' }]);
 });
 
 test('read gate: a canRead that throws hides the candidate', async () => {
@@ -927,4 +927,154 @@ test('the hook can skip one kind of report and not another', async () => {
   expect(openaiCalls(calls)).toEqual([]);
   await app.handleReport(post(longReport));
   expect(openaiCalls(calls)).toHaveLength(1);
+});
+
+// ---- account-scoped duplicates ----
+
+const acme = { ...reporter, accountId: 'org_acme' };
+const withAccount = (text: string, account: string | null, extra: string[] = []) =>
+  candidate('1', text, { description: rbugDescription([...(account ? [accountBlock(account)] : []), ...extra]).replace('The concierge list is cut off on small screens', text) });
+const acctOpts = (getReporterFn: () => typeof acme | typeof reporter, extra: Record<string, unknown> = {}) =>
+  ({ ownership: registry, features: { duplicates: true }, getReporter: getReporterFn, ...extra });
+
+test('accounts: a report is stamped with the reporter account in the signed block, and an edited one fails verification', async () => {
+  const { app, calls } = setup(acctOpts(() => acme));
+  await app.handleReport(post(report));
+  const description = ((calls.find((c) => c.operation === 'UpdateIssue')?.body as { variables: { input: { description: string } } }).variables.input.description);
+  const { readMeta } = await import('../../src/server/thread.js');
+  expect((await readMeta(description, issue.id, linear.apiKey))?.accountId).toBe('org_acme');
+  expect(description).not.toContain('org_acme');
+  const forged = description.replace(/\*\*Account:\*\* `[^`]+`/, accountBlock('org_other'));
+  expect(forged).not.toBe(description);
+  expect(await readMeta(forged, issue.id, linear.apiKey)).toBeNull();
+});
+
+test('accounts: the same account reads full text and can join, with no per-person gate', async () => {
+  const mineOrNot = withAccount('concierge list cut off narrow screen', 'org_acme');
+  const { app, calls } = setup(acctOpts(() => ({ ...acme, id: 'colleague' })), { samePage: [mineOrNot], description: mineOrNot.description });
+  const { matches } = await (await ask(app)).json();
+  expect(matches).toHaveLength(1);
+  expect(matches[0]).toMatchObject({ redacted: false, joinable: true, title: expect.stringContaining('concierge list cut off') });
+  expect(matches[0].url).toContain('linear.app');
+  expect((await join(app)).status).toBe(201);
+  expect(calls.map((c) => c.operation)).toContain('AddComment');
+});
+
+test('accounts: another account, or none, is never listed (not even redacted) and cannot be joined', async () => {
+  const other = withAccount('concierge list cut off narrow screen', 'org_other');
+  const none = candidate('2', 'concierge list cut off wide screen', { description: gated('concierge list cut off wide screen') });
+  const { app } = setup(acctOpts(() => acme), { samePage: [other, none], search: [other, none] });
+  expect((await (await ask(app)).json()).matches).toEqual([]);
+
+  const bodies = new Set<string>();
+  for (const description of [other.description, none.description, rbugDescription(), 'Some other issue']) {
+    const { app: a, calls } = setup(acctOpts(() => acme), { description });
+    const response = await a.handleReport(post({ ...report, duplicate_of: issue.id }));
+    bodies.add(`${response.status} ${JSON.stringify(await response.json())}`);
+    expect(calls.map((c) => c.operation)).toEqual(['Issue']);
+  }
+  expect([...bodies]).toHaveLength(1);
+  expect([...bodies][0]).toMatch(/^403 /);
+});
+
+test('accounts: canRead only narrows within the account and sees the signed account id', async () => {
+  const seen: unknown[] = [];
+  const mine = withAccount('concierge list cut off narrow screen', 'org_acme');
+  const deny = setup(acctOpts(() => acme, { features: { duplicates: { canRead: (_r: unknown, c: unknown) => { seen.push(c); return false; } } } }), { samePage: [mine] });
+  expect((await (await ask(deny.app)).json()).matches).toEqual([]);
+  expect(seen[0]).toMatchObject({ accountId: 'org_acme' });
+
+  // canRead returning true cannot widen across accounts.
+  const other = withAccount('concierge list cut off narrow screen', 'org_other');
+  const widen = setup(acctOpts(() => acme, { features: { duplicates: { canRead: () => true } } }), { samePage: [other] });
+  expect((await (await ask(widen.app)).json()).matches).toEqual([]);
+  const allow = setup(acctOpts(() => acme, { features: { duplicates: { canRead: () => true } } }), { samePage: [mine] });
+  expect((await (await ask(allow.app)).json()).matches).toHaveLength(1);
+});
+
+test('accounts: a reporter with no account sees duplicates exactly as before', async () => {
+  const stamped = withAccount('concierge list cut off narrow screen', 'org_acme', ['**Component:** `concierge-requests`']);
+  const { app } = setup({ ownership: registry, features: { duplicates: true } }, { samePage: [stamped] });
+  const { matches } = await (await ask(app)).json();
+  expect(matches).toHaveLength(1);
+  expect(matches[0]).toMatchObject({ redacted: true, title: 'Open report in Concierge requests' });
+  const plain = setup({ ownership: registry, features: { duplicates: true } }, { samePage: [candidate('1', 'concierge list cut off narrow', { description: gated('concierge list cut off narrow') })] });
+  expect((await (await ask(plain.app)).json()).matches[0]).toMatchObject({ redacted: true });
+});
+
+test('accounts: an invalid account id fails the request instead of silently turning scoping off', async () => {
+  for (const accountId of ['', 'x'.repeat(129)]) {
+    const { app, calls } = setup({ getReporter: () => ({ ...reporter, accountId }) });
+    expect((await app.handleReport(post(report))).status).toBe(401);
+    expect(calls).toEqual([]);
+  }
+});
+
+test('accounts: ids with any characters round-trip through the signed block', async () => {
+  const { appendMeta, readMeta } = await import('../../src/server/thread.js');
+  const meta = { thread: null, reporterRef: null, componentId: null, accountId: 'Org/ü 1:é+x' };
+  expect(await readMeta(await appendMeta('d', 'i1', 'k', meta), 'i1', 'k')).toEqual(meta);
+});
+
+// ---- legacy Slack thread fallback ----
+
+const legacyBlock = (channel = channelId, ts = threadTs) =>
+  `Old report text\n\n---\n## Slack thread sync\n**Slack channel:** \`${channel}\`\n**Slack thread ts:** \`${ts}\``;
+const sync = (extra: Record<string, unknown> = {}) => ({ features: { linearSync: { legacyThread: legacySlackThread } }, ...extra });
+const hookThread = (calls: ReturnType<typeof setup>['calls']) => calls.find((c) => c.url.href === slackApi + '/chat.postMessage')?.body as { channel: string; thread_ts: string } | undefined;
+
+test('legacy thread: an issue without a signed block still syncs to its thread', async () => {
+  const { app, calls } = setup(sync(), { description: legacyBlock() });
+  const response = await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
+  expect(await response.json()).toEqual({ ok: true });
+  expect(hookThread(calls)).toMatchObject({ channel: channelId, thread_ts: threadTs });
+});
+
+test('legacy thread: without the hook, or in another channel, or with a bad timestamp, nothing is posted', async () => {
+  for (const [config, description] of [
+    [{}, legacyBlock()],
+    [sync(), legacyBlock('CATTACKER1')],
+    [sync(), legacyBlock(channelId, 'not-a-ts')],
+    [sync(), 'No thread here at all'],
+    [{ features: { linearSync: { legacyThread: () => { throw new Error('boom'); } } } }, legacyBlock()],
+  ] as const) {
+    const { app, calls } = setup(config as never, { description });
+    const response = await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
+    expect(await response.json()).toMatchObject({ skipped: true });
+    expect(hookThread(calls)).toBeUndefined();
+  }
+});
+
+test('legacy thread: a signed block wins, and an rBug block that fails verification never falls back', async () => {
+  const signedElsewhere = rbugDescription().replace(threadTs, '1700000000.000999');
+  const { app, calls } = setup(sync(), { description: rbugDescription() + `\n\n${legacyBlock(channelId, '1700000000.000555')}` });
+  await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
+  expect(hookThread(calls)).toMatchObject({ thread_ts: threadTs });
+
+  const broken = setup(sync(), { description: signedElsewhere.replace('__SIGN__', 'f'.repeat(64)) + `\n\n${legacyBlock()}` });
+  const response = await broken.app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
+  expect(await response.json()).toMatchObject({ skipped: true });
+  expect(hookThread(broken.calls)).toBeUndefined();
+});
+
+test('legacy thread: follow-ups, joins and matches never use it', async () => {
+  const description = legacyBlock();
+  const { app, calls } = setup({ ...sync(), features: { linearSync: { legacyThread: legacySlackThread }, followUps: true, duplicates: true } }, { description });
+  expect((await app.fetch(followUp({}))).status).toBe(403);
+  expect((await app.handleReport(post({ ...report, duplicate_of: issue.id }))).status).toBe(403);
+  expect(calls.map((c) => c.operation)).toEqual(['Issue', 'Issue']);
+  const listed = setup({ ownership: registry, features: { duplicates: true, linearSync: { legacyThread: legacySlackThread } } }, { samePage: [candidate('1', 'concierge list cut off narrow', { description: description + '\n**Reporter:** x\n**Severity:** P2\n## What happened' })] });
+  expect((await (await ask(listed.app)).json()).matches).toEqual([]);
+});
+
+test('legacySlackThread reads the common block and takes the last occurrence', () => {
+  expect(legacySlackThread(legacyBlock())).toEqual({ channelId, threadTs });
+  const planted = `**Slack channel:** \`CATTACKER1\`\n**Slack thread ts:** \`1.2\`\n${legacyBlock()}`;
+  expect(legacySlackThread(planted)).toEqual({ channelId, threadTs });
+  expect(legacySlackThread('nothing')).toBeNull();
+});
+
+test('linearSync as an object enables the module and is validated like true', () => {
+  expect(() => createBugApp({ getReporter, linear: { apiKey: 'k', teamId: 't' }, slack, features: { linearSync: {} } })).toThrow('features.linearSync needs linear.webhookSecret');
+  expect(() => createBugApp({ getReporter, linear: { apiKey: 'k', teamId: 't', webhookSecret: 's' }, slack, features: { linearSync: {} } })).not.toThrow();
 });
