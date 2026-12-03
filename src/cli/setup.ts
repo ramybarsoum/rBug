@@ -93,7 +93,6 @@ async function setup(ask: Ask, nextRoute: string | undefined, officialSlack: boo
   if (advanced) await configureExtras(ask, linear.secret, team.id, values);
 
   values.RBUG_NAME = await ask('App name [Enter to skip]');
-  values.RBUG_AREAS = await ask('Product areas, comma-separated [Enter to skip]');
   const defaultPath = nextRoute ? '.env.local' : '.env';
   const path = (await ask(`Env file [${defaultPath}]`)) || defaultPath;
 

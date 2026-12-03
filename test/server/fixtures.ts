@@ -38,6 +38,14 @@ interface ServiceOptions {
   rejectDestinations?: boolean;
   description?: string;
   state?: { name: string; type: string };
+  /** Linear users returned by the `Users` query. */
+  users?: Array<{ id: string; email: string | null; active: boolean }>;
+  /** Make the `Users` query fail. */
+  usersFail?: boolean;
+  /** Issues returned by the same-page query and by Linear search. */
+  samePage?: unknown[];
+  search?: unknown[];
+  assignee?: { email: string | null; name?: string } | null;
 }
 
 export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOptions = {}) {
@@ -63,11 +71,31 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
               : Response.json({ data: { issueCreate: { success: true, issue } } });
           case 'UpdateIssue':
             return Response.json({ data: { issueUpdate: { success: true } } });
+          case 'Users':
+            return options.usersFail
+              ? Response.json({}, { status: 503 })
+              : Response.json({
+                  data: {
+                    users: {
+                      nodes: options.users ?? [{ id: 'user-a', email: 'dev@example.com', active: true }],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                });
+          case 'AddComment':
+            return Response.json({ data: { commentCreate: { success: true } } });
+          case 'SamePageIssues':
+            return Response.json({ data: { issues: { nodes: options.samePage ?? [] } } });
+          case 'SimilarIssues':
+            return Response.json({ data: { searchIssues: { nodes: options.search ?? [] } } });
           case 'Issue':
             return Response.json({
               data: {
                 issue: {
                   ...issue,
+                  ...(options.assignee !== undefined ? { assignee: options.assignee } : {}),
+                  team: { id: linear.teamId },
+                  project: null,
                   title: 'Example issue',
                   description: options.description ?? 'Example issue description',
                   state: options.state ?? { name: 'In progress', type: 'started' },
@@ -111,4 +139,29 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
   });
 
   return { app, calls };
+}
+
+/** A description shaped like one rBug writes, with a saved Slack thread. */
+export function rbugDescription(extra: string[] = []): string {
+  return [
+    '**Reporter:** Example Reporter',
+    '**Severity:** P2',
+    '',
+    '## What happened',
+    '',
+    'The concierge list is cut off on small screens',
+    '',
+    '---',
+    '## Slack thread sync',
+    '**Slack channel:** `' + channelId + '`',
+    '**Slack thread ts:** `' + threadTs + '`',
+    '**Reporter Slack:** `' + reporterSlackId + '`',
+    ...extra,
+  ].join('\n');
+}
+
+import { createHmac } from 'node:crypto';
+
+export function reporterRefFor(issueId: string, reporterId: string): string {
+  return createHmac('sha256', linear.apiKey).update(`reporter:${issueId}:${reporterId}`).digest('hex');
 }
