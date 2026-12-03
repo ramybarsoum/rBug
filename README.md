@@ -263,6 +263,7 @@ Then it picks the layer from what happened:
 | A request got no response or HTTP 5xx on one of the component's endpoints | backend |
 | A 4xx other than 401 or 403 on one of the component's endpoints | backend |
 | A JavaScript error with a stack frame in the component's sources | frontend (mobile for a native shell, if the component has a mobile owner) |
+| A JavaScript error with no frame in the component's sources (for example a production content-hash chunk) and no failed request on its endpoints | frontend, found from the page route |
 | Every request succeeded and nothing threw | frontend |
 
 The layer picks the role. If the component has no owner for that layer but exactly one owner, that owner gets it. If it has several, the report goes to your triage role. Anything that matches no component, or ties between two equally specific components, also goes to triage. There is no hardcoded fallback person, and there is no model call.
@@ -304,6 +305,7 @@ const bugApp = createBugApp({
 
 - A role value is a Linear user id or an email. The primary is used, then the backup if the primary is deactivated in Linear, then the triage role. rBug reads your Linear users once every 10 minutes.
 - Without the `steps` feature the router only has the page route. It can find the component but not the layer, so components with several owners go to triage.
+- For Next.js App Router, `sources` can be written with or without route groups: `app/(protected)/orders/**` and `app/orders/**` both match `app/(protected)/orders/page.js`, and `app/**/orders/**` works too. Built chunk file names lose their hash, so `page-abc123.js` is seen as `page.js`.
 - The most specific glob wins (the one with the most literal characters). A trailing `/**` also matches the base path.
 - Component ids use lowercase letters, digits, dots, hyphens and underscores (`orders-list`), because they are stored in a signed issue block.
 - `loadOwnership` throws on unknown role references, duplicate component ids, a component with no owners, and a missing triage role. `createBugApp` runs the same check at startup.

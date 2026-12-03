@@ -47,7 +47,7 @@ test('normalizes page routes without query, fragment or ids', () => {
 });
 
 test.each([
-  ['https://app.example/_next/static/chunks/app/page.js?v=3', '_next/static/chunks/app/page.js'],
+  ['https://app.example/_next/static/chunks/app/page.js?v=3', 'app/page.js'],
   ['webpack-internal:///./src/features/concierge/List.tsx', 'src/features/concierge/List.tsx'],
   ['webpack://my-app/./src/features/concierge/List.tsx', 'src/features/concierge/List.tsx'],
   ['/src/main.tsx', 'src/main.tsx'],
@@ -109,4 +109,50 @@ test('with a registry, a path word that is not on the allowlist is masked, so sl
 
 test('stack frame file paths keep dots and underscores', () => {
   expect(normalizeFrameFile('https://app.example/src/features/concierge/List_view.tsx')).toBe('src/features/concierge/List_view.tsx');
+});
+
+// ---- Next.js App Router paths ----
+
+test.each([
+  ['route group, source file', 'webpack-internal:///(app-pages-browser)/./app/(protected)/concierge/page.tsx', 'app/(protected)/concierge/page.tsx'],
+  ['route group, server layer', 'webpack-internal:///(rsc)/./app/(marketing)/pricing/page.tsx', 'app/(marketing)/pricing/page.tsx'],
+  ['route group, chunk URL', 'https://app.example/_next/static/chunks/app/(protected)/concierge/page-abc123.js', 'app/(protected)/concierge/page.js'],
+  ['chunk URL with a long hash and a query', '/_next/static/chunks/app/(marketing)/pricing/page-0123456789abcdef.js?v=2', 'app/(marketing)/pricing/page.js'],
+  ['chunk URL with a dotted hash', '/_next/static/chunks/app/(a)/b/chunk.9f8e7d6c5b.js', 'app/(a)/b/chunk.js'],
+  ['dynamic segment', 'app/(protected)/concierge/[id]/page.tsx', 'app/(protected)/concierge/[id]/page.tsx'],
+  ['catch-all segments', 'app/docs/[...slug]/page.tsx', 'app/docs/[...slug]/page.tsx'],
+  ['optional catch-all', '/_next/static/chunks/app/docs/[[...slug]]/page-abc123.js', 'app/docs/[[...slug]]/page.js'],
+  ['parallel route slot', 'app/@modal/(.)photo/[id]/page.tsx', 'app/@modal/(.)photo/[id]/page.tsx'],
+  ['server build output', '.next/server/app/(protected)/concierge/page.js', 'app/(protected)/concierge/page.js'],
+  ['a name that only looks hashed is kept', '/_next/static/chunks/app/list-view.js', 'app/list-view.js'],
+])('normalizes a frame file: %s', (_name, raw, expected) => {
+  expect(normalizeFrameFile(raw)).toBe(expected);
+});
+
+test('frame normalization is idempotent, so the server accepts what the client sends', () => {
+  const once = normalizeFrameFile('https://app.example/_next/static/chunks/app/(protected)/concierge/[id]/page-abc123.js?x=1')!;
+  expect(normalizeFrameFile(once)).toBe(once);
+});
+
+test('real values never reach a frame path: queries are dropped and token-like folders are masked', () => {
+  const file = normalizeFrameFile('https://app.example/_next/static/chunks/app/(protected)/patients/V1StGXR8_Z5jdHi6B-myTabcdefgh/page-abc123.js?patient=12345');
+  expect(file).toBe('app/(protected)/patients/:id/page.js');
+  expect(file).not.toContain('12345');
+});
+
+test('parses stacks whose paths contain parentheses, brackets and slots', () => {
+  const stack = [
+    'Error: x',
+    '    at Page (https://app.example.test/_next/static/chunks/app/(protected)/concierge/page-abc123.js:10:5)',
+    '    at https://app.example.test/_next/static/chunks/app/(marketing)/pricing/[plan]/page-0123456789abcdef.js:3:4',
+    'Slot@https://app.example.test/_next/static/chunks/app/@modal/(.)photo/page-abc123.js:7:8',
+    '    at async Layout (webpack-internal:///(rsc)/./app/(protected)/layout.tsx:20:9)',
+    '    at Promise.all (index 0)',
+  ].join('\n');
+  expect(parseFrames(stack)).toEqual([
+    { file: 'app/(protected)/concierge/page.js', line: 10 },
+    { file: 'app/(marketing)/pricing/[plan]/page.js', line: 3 },
+    { file: 'app/@modal/(.)photo/page.js', line: 7 },
+    { file: 'app/(protected)/layout.tsx', line: 20 },
+  ]);
 });

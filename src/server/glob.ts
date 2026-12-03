@@ -73,14 +73,35 @@ function cleanSource(file: string): string {
   return file.replace(/^\.?\//, '');
 }
 
-/** Matches a stack-frame file against a glob, also at any directory depth ("src/**" matches "app/src/a.ts"). */
+/** Route groups "(name)" and parallel slots "@name" are folders that never appear in a URL. */
+function withoutGroups(path: string): string {
+  return path.split('/').filter((s) => !/^\([^()/]*\)$/.test(s) && !/^@[^/]+$/.test(s)).join('/');
+}
+
+function hasGroup(path: string): boolean {
+  return path.split('/').some((s) => /^\([^()/]*\)$/.test(s) || /^@[^/]+$/.test(s));
+}
+
+/**
+ * Matches a stack-frame file against a glob, also at any directory depth ("src/**" matches "app/src/a.ts").
+ * "(group)", "[param]" and "@slot" are ordinary literal text. A glob written without the route group still
+ * matches a file inside it, and the other way round: "app/concierge/**" and "app/(protected)/concierge/**"
+ * both match "app/(protected)/concierge/page.js".
+ */
 export function sourceMatch(pattern: string, file: string): boolean {
   const glob = cleanSource(pattern);
-  let candidate = cleanSource(file);
-  for (;;) {
-    if (globMatch(glob, candidate)) return true;
-    const slash = candidate.indexOf('/');
-    if (slash === -1) return false;
-    candidate = candidate.slice(slash + 1);
+  const path = cleanSource(file);
+  const attempts: Array<[string, string]> = [[glob, path]];
+  // Ignore groups only when one side has none. If both name a group, the names must agree.
+  if (!(hasGroup(glob) && hasGroup(path))) attempts.push([withoutGroups(glob), withoutGroups(path)]);
+  for (const [g, p] of attempts) {
+    let candidate = p;
+    for (;;) {
+      if (globMatch(g, candidate)) return true;
+      const slash = candidate.indexOf('/');
+      if (slash === -1) break;
+      candidate = candidate.slice(slash + 1);
+    }
   }
+  return false;
 }
