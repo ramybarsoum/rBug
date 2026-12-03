@@ -45,3 +45,19 @@ export function extractThreadMetadata(description: string | null | undefined): T
     reporterSlackId: isSlackUserId(reporter?.[1]) ? reporter[1] : null,
   };
 }
+
+const REPORTER_REF = /\*\*rBug reporter ref:\*\*\s+`([a-f0-9]{64})`/;
+
+/**
+ * Proof of who filed a report, stored in the Linear description so follow-ups need no database.
+ * The value is an HMAC of the issue id and the reporter id, so it names nobody and cannot be forged.
+ */
+export function appendReporterRef(description: string, ref: string): string {
+  if (extractReporterRef(description)) return description;
+  const divider = extractThreadMetadata(description) ? '\n\n' : '\n\n---\n\n';
+  return `${description.trimEnd()}${divider}**rBug reporter ref:** \`${ref}\``;
+}
+
+export function extractReporterRef(description: string | null | undefined): string | null {
+  return description?.match(REPORTER_REF)?.[1] ?? null;
+}

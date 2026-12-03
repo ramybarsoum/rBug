@@ -53,7 +53,6 @@ function sectionBlocks(label: string, text: string): unknown[] {
 
 export interface SlackReport {
   tier: Tier;
-  area: string | null;
   reporterName: string;
   reporterEmail: string | null;
   whatHappened: string;
@@ -62,6 +61,10 @@ export interface SlackReport {
   url: string | null;
   issue: { identifier: string; url: string } | null;
   assigneeSlackId: string | null;
+  /** One line from the router, shown under "Assigned engineer". */
+  routingReason?: string | null;
+  /** At most 8 formatted step lines plus a pointer to Linear. Omitted when the steps module is off. */
+  steps?: string[] | null;
 }
 
 export async function postReport(
@@ -70,9 +73,10 @@ export async function postReport(
   r: SlackReport,
 ): Promise<{ ok: boolean; ts: string | null; error?: string }> {
   const mention = r.assigneeSlackId ? `<@${r.assigneeSlackId}>` : null;
-  const heading = r.area ? `${r.tier}: ${r.area}` : `${r.tier} bug report`;
+  const heading = `${r.tier} bug report`;
   const meta = [`*Reporter:* ${slackEscape(r.reporterName)}`];
   if (mention) meta.push(`*Assigned engineer:* ${mention}`);
+  if (r.routingReason) meta.push(`*Routing:* ${slackEscape(r.routingReason)}`);
   if (r.reporterEmail && r.reporterEmail !== r.reporterName) {
     meta.push(`*Email:* ${slackEscape(r.reporterEmail)}`);
   }
@@ -90,6 +94,7 @@ export async function postReport(
     { type: 'divider' },
     ...sectionBlocks('What happened', r.whatHappened.trim()),
     ...(r.expected?.trim() ? sectionBlocks('Expected', r.expected.trim()) : []),
+    ...(r.steps?.length ? sectionBlocks('Steps', r.steps.join('\n')) : []),
   ];
 
   const body = await slackCall<{ ok?: boolean; error?: string; ts?: string }>(

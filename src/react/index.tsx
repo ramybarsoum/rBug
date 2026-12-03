@@ -2,10 +2,14 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ChangeEvent, CSSProperties, FormEvent, MouseEventHandler, ReactNode } from 'react';
-import { createRBugClient, RBugRequestError, type BugReportBody, type BugReportResult, type BugAppClientConfig } from '../client/index.js';
+import { createRBugClient, RBugRequestError, type BugReportBody, type BugReportResult, type BugAppClientConfig, type MatchCandidate } from '../client/index.js';
+import { startEvidence, type EvidenceCapture } from '../client/evidence.js';
+import type { Evidence } from '../server/evidence.js';
 import { captureScreenshot, fileToBase64, normalizeImage } from './screenshot.js';
 
 export interface ReportBugTriggerProps {
+  /** Marks the trigger so its own click is never listed as a step. Spread it onto your button. */
+  'data-rbug-trigger': '';
   onClick: MouseEventHandler<HTMLElement>;
   'aria-haspopup': 'dialog';
   'aria-expanded': boolean;
@@ -23,7 +27,11 @@ export interface ReportBugButtonProps {
   onSubmitted?: (result: BugReportResult) => void;
 }
 
-const fallback: BugAppClientConfig = { tiers: ['P0', 'P1', 'P2', 'P3'], areas: [], draft: false };
+const fallback: BugAppClientConfig = {
+  tiers: ['P0', 'P1', 'P2', 'P3'],
+  draft: false,
+  features: { steps: false, duplicates: false, followUps: false, linearSync: false },
+};
 const maxScreenshots = 5;
 const maxLength = 10_000;
 
@@ -55,6 +63,10 @@ const button: CSSProperties = {
 
 interface ReportSession {
   screenshot?: File;
+  /** What happened before the report opened. Present only when the steps module is on. */
+  evidence?: Evidence;
+  /** Called after a report is sent, to start the next trail from nothing. */
+  clearEvidence: () => void;
   config: Promise<BugAppClientConfig>;
   draft: Promise<string | null>;
   client: ReturnType<typeof createRBugClient>;
@@ -70,15 +82,36 @@ export function ReportBugButton({
   const active = useRef<AbortController | null>(null);
   const [session, setSession] = useState<ReportSession | null>(null);
 
+  const capture = useRef<EvidenceCapture | null>(null);
+
   useEffect(() => () => {
     active.current?.abort();
     active.current = null;
   }, []);
 
+  // Record only when the server has the steps module on. Stops and restores fetch and XHR on unmount.
+  useEffect(() => {
+    let cancelled = false;
+    const client = createRBugClient({ endpoint, headers, credentials });
+    void client.getConfig().then((settings) => {
+      if (cancelled || !settings.features?.steps) return;
+      capture.current = startEvidence({ ...settings.features.steps, ignorePath: endpoint });
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+      capture.current?.stop();
+      capture.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endpoint]);
+
   async function open(triggerElement: HTMLElement) {
     if (opening.current || active.current) return;
     opening.current = true;
     trigger.current = triggerElement;
+    // Freeze the trail before anything else runs, so the screenshot's own requests are not in it.
+    capture.current?.markOpened(triggerElement);
+    const evidence = capture.current?.snapshot();
     const controller = new AbortController();
     active.current = controller;
     const screenshot = autoCapture ? await captureScreenshot().catch(() => undefined) : undefined;
@@ -96,7 +129,10 @@ export function ReportBugButton({
       }, controller.signal);
       return description?.slice(0, maxLength) ?? null;
     }).catch(() => null);
-    setSession({ screenshot, config, draft, client, controller });
+    setSession({
+      screenshot, evidence, config, draft, client, controller,
+      clearEvidence: () => capture.current?.clear(),
+    });
   }
 
   function close() {
@@ -107,6 +143,7 @@ export function ReportBugButton({
   }
 
   const triggerProps: ReportBugTriggerProps = {
+    'data-rbug-trigger': '',
     onClick: (event) => { void open(event.currentTarget); },
     'aria-haspopup': 'dialog',
     'aria-expanded': !!session,
@@ -149,7 +186,6 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   const title = useRef<HTMLHeadingElement>(null);
   const [config, setConfig] = useState(fallback);
   const [tier, setTier] = useState<BugReportBody['tier']>('P2');
-  const [area, setArea] = useState('');
   const [description, setDescription] = useState('');
   const [expected, setExpected] = useState('');
   const nextShotId = useRef(1);
@@ -164,6 +200,12 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<BugReportResult | null>(null);
+  const [similar, setSimilar] = useState<MatchCandidate[]>([]);
+  const checkedSimilar = useRef(false);
+  const [followUp, setFollowUp] = useState('');
+  const [followUpShots, setFollowUpShots] = useState<File[]>([]);
+  const [followUpState, setFollowUpState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const [followUpError, setFollowUpError] = useState('');
 
   useEffect(() => {
     const node = dialog.current;
@@ -182,9 +224,8 @@ function ReportDialog({ session, close, onSubmitted, className }: {
     let mounted = true;
     void session.config.then((settings) => {
       if (!mounted) return;
-      setConfig(settings);
+      setConfig({ ...fallback, ...settings, features: { ...fallback.features, ...settings.features } });
       setTier((value) => settings.tiers.includes(value) ? value : settings.tiers[0] ?? 'P2');
-      setArea(settings.areas[0] ?? '');
       setDrafting(settings.draft && !!session.screenshot);
     });
     void session.draft.then((draft) => {
@@ -231,6 +272,29 @@ function ReportDialog({ session, close, onSubmitted, className }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (description.trim().length < 10 || sendingReport.current || addingFiles.current) return;
+    if (config.features.duplicates && !checkedSimilar.current) {
+      sendingReport.current = true;
+      setSending(true);
+      let found: MatchCandidate[] = [];
+      try {
+        found = await session.client.matches({ route: location.pathname, description: description.trim() }, session.controller.signal);
+      } catch {
+        // Matching is a convenience. Never block a report on it.
+      }
+      sendingReport.current = false;
+      if (session.controller.signal.aborted) return;
+      setSending(false);
+      checkedSimilar.current = true;
+      if (found.length > 0) {
+        setSimilar(found);
+        return;
+      }
+    }
+    await send();
+  }
+
+  async function send(duplicateOf?: string) {
+    if (sendingReport.current) return;
     sendingReport.current = true;
     setSending(true);
     setError('');
@@ -240,7 +304,6 @@ function ReportDialog({ session, close, onSubmitted, className }: {
       if (session.controller.signal.aborted) return;
       const body: BugReportBody = {
         tier: settings.tiers.includes(tier) ? tier : settings.tiers[0] ?? tier,
-        area: settings.areas.includes(area) ? area : settings.areas[0],
         what_happened: description,
         expected_behavior: expected || undefined,
         current_url: location.href,
@@ -250,12 +313,16 @@ function ReportDialog({ session, close, onSubmitted, className }: {
           filename: file.name,
           mime: file.type,
         }))),
+        ...(settings.features?.steps && session.evidence ? { evidence: session.evidence } : {}),
+        ...(duplicateOf ? { duplicate_of: duplicateOf } : {}),
       };
       if (session.controller.signal.aborted) return;
       const data = await session.client.submit(body);
       submitted = data;
       if (!session.controller.signal.aborted) {
+        session.clearEvidence();
         setResult(data);
+        setSimilar([]);
         setShots([]);
       }
     } catch (cause) {
@@ -268,6 +335,41 @@ function ReportDialog({ session, close, onSubmitted, className }: {
       if (!session.controller.signal.aborted) setSending(false);
     }
     if (submitted) onSubmitted?.(submitted);
+  }
+
+  async function addFollowUpShots(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    const results = await Promise.allSettled(files.slice(0, maxScreenshots - followUpShots.length).map(normalizeImage));
+    if (session.controller.signal.aborted) return;
+    setFollowUpShots((current) => [
+      ...current,
+      ...results.flatMap((outcome) => outcome.status === 'fulfilled' ? [outcome.value] : []),
+    ]);
+  }
+
+  async function sendFollowUp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!result?.linear_issue_id || followUp.trim().length < 3 || followUpState === 'sending') return;
+    setFollowUpState('sending');
+    setFollowUpError('');
+    try {
+      await session.client.followUp({
+        issue: result.linear_issue_id,
+        detail: followUp,
+        screenshots: await Promise.all(followUpShots.map(async (file) => ({
+          base64: await fileToBase64(file), filename: file.name, mime: file.type,
+        }))),
+      }, session.controller.signal);
+      if (session.controller.signal.aborted) return;
+      setFollowUpState('sent');
+      setFollowUp('');
+      setFollowUpShots([]);
+    } catch (cause) {
+      if (session.controller.signal.aborted) return;
+      setFollowUpState('idle');
+      setFollowUpError(cause instanceof RBugRequestError ? cause.message : 'Could not send details. Try again.');
+    }
   }
 
   return (
@@ -296,9 +398,54 @@ function ReportDialog({ session, close, onSubmitted, className }: {
                   : result.linear_issue_id}
               </p>
             )}
+            {result.joined_existing && <p>Added to the existing report.</p>}
             {result.partial_error && <p>{result.partial_error}</p>}
+            {config.features.followUps && result.linear_issue_id && !result.joined_existing && (
+              followUpState === 'sent' ? <p role="status">Details added.</p> : (
+                <form data-rbug-slot="form" onSubmit={sendFollowUp} style={{ display: 'grid', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                  <label data-rbug-slot="field" style={field}>
+                    Add more detail
+                    <textarea style={control} maxLength={maxLength} rows={3}
+                      value={followUp} onChange={(event) => setFollowUp(event.target.value)} />
+                  </label>
+                  <label data-rbug-slot="field" style={field}>
+                    Add screenshot
+                    <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={addFollowUpShots} />
+                  </label>
+                  {!!followUpShots.length && <small>{followUpShots.length} attached</small>}
+                  {followUpError && <div role="alert">{followUpError}</div>}
+                  <div style={actions}>
+                    <button type="submit" data-rbug-slot="submit" style={button}
+                      disabled={followUp.trim().length < 3 || followUpState === 'sending'}>
+                      {followUpState === 'sending' ? 'Sending' : 'Send details'}
+                    </button>
+                  </div>
+                </form>
+              )
+            )}
             <button type="button" data-rbug-slot="secondary" style={button} onClick={closeDialog}>Close</button>
           </>
+        ) : similar.length > 0 ? (
+          <div data-rbug-slot="form" style={{ display: 'grid', gap: '0.75rem' }}>
+            <p style={{ margin: 0 }}>These open reports look similar. Is yours the same problem?</p>
+            {similar.map((match) => (
+              <div key={match.id} data-rbug-slot="field" style={field}>
+                <a href={match.url} target="_blank" rel="noopener noreferrer">{match.identifier}</a>
+                <span>{match.title}</span>
+                <small>{match.state}</small>
+                <button type="button" style={button} disabled={sending} onClick={() => { void send(match.id); }}>
+                  Same problem
+                </button>
+              </div>
+            ))}
+            {error && <div role="alert">{error}</div>}
+            <div style={actions}>
+              <button type="button" data-rbug-slot="submit" style={button} disabled={sending} onClick={() => { void send(); }}>
+                {sending ? 'Sending' : 'None of these, send new report'}
+              </button>
+              <button type="button" data-rbug-slot="secondary" style={button} onClick={closeDialog}>Cancel</button>
+            </div>
+          </div>
         ) : (
           <form data-rbug-slot="form" onSubmit={submit} style={{ display: 'grid', gap: '0.75rem' }}>
             <label data-rbug-slot="field" style={field}>
@@ -307,14 +454,6 @@ function ReportDialog({ session, close, onSubmitted, className }: {
                 {config.tiers.map((option) => <option key={option}>{option}</option>)}
               </select>
             </label>
-            {!!config.areas.length && (
-              <label data-rbug-slot="field" style={field}>
-                Area
-                <select style={control} value={area} onChange={(event) => setArea(event.target.value)}>
-                  {config.areas.map((option) => <option key={option}>{option}</option>)}
-                </select>
-              </label>
-            )}
             <label data-rbug-slot="field" style={field}>
               What happened
               <textarea style={control} required minLength={10} maxLength={maxLength} rows={4}

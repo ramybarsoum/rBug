@@ -15,11 +15,10 @@ test('rejects a signed-out report without contacting providers', async () => {
 test.each([
   { field: 'tier', input: { tier: 'P4' } },
   { field: 'what_happened', input: { what_happened: 'Too short' } },
-  { field: 'area', input: { area: 'Unknown' } },
   { field: 'screenshot MIME type', input: { screenshots: [{ ...screenshot, mime: 'image/gif' }] } },
 ])('rejects an invalid $field', async ({ input }) => {
-  const { app, calls } = setup({ areas: ['Settings'] });
-  const response = await app.handleReport(post({ ...report, area: 'Settings', ...input }));
+  const { app, calls } = setup();
+  const response = await app.handleReport(post({ ...report, ...input }));
   expect(response.status).toBe(422);
   expect(calls).toEqual([]);
 });

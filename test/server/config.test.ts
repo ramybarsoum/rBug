@@ -33,14 +33,14 @@ test('routes signed-out GET /config to the authentication gate', async () => {
   expect(calls).toEqual([]);
 });
 
-test('routes signed-in GET /config to the widget configuration', async () => {
-  const { app, calls } = setup({ areas: ['Settings', 'Editor'] });
+test('routes signed-in GET /config to the widget configuration; only linearSync is on, because the secret is set', async () => {
+  const { app, calls } = setup();
   const response = await app.fetch(new Request(baseUrl + '/config'));
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
     tiers: ['P0', 'P1', 'P2', 'P3'],
-    areas: ['Settings', 'Editor'],
     draft: false,
+    features: { steps: false, duplicates: false, followUps: false, linearSync: true },
   });
   expect(calls).toEqual([]);
 });

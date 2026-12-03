@@ -20,7 +20,9 @@ export interface LinearIssue {
   url: string;
   description: string | null;
   state: { name: string; type: string };
-  assignee: { email: string | null } | null;
+  assignee: { email: string | null; name?: string | null } | null;
+  team?: { id: string } | null;
+  project?: { id: string } | null;
 }
 
 export async function linearRequest<T>(
@@ -148,7 +150,9 @@ export async function getIssue(ctx: LinearCtx, id: string): Promise<LinearIssue 
       issue(id: $id) {
         id identifier title url description
         state { name type }
-        assignee { email }
+        assignee { email name }
+        team { id }
+        project { id }
       }
     }`,
     { id },
@@ -156,17 +160,46 @@ export async function getIssue(ctx: LinearCtx, id: string): Promise<LinearIssue 
   return data.issue ?? null;
 }
 
+/** The router's decision, as written into the issue. */
+export interface RoutingInfo {
+  componentId: string | null;
+  componentName: string | null;
+  layer: string | null;
+  /** Role and, when known, who it resolved to. */
+  assignee: string;
+  reason: string;
+  signals: string[];
+}
+
 export interface DescriptionFields {
   reporterName: string;
   reporterEmail: string | null;
   tier: string;
-  area: string | null;
   whatHappened: string;
   expected: string | null;
   route: string | null;
   url: string | null;
   userAgent: string | null;
   screenshotUrls: string[];
+  /** Formatted steps, one per line. Omitted when the steps module is off. */
+  steps?: string[];
+  routing?: RoutingInfo | null;
+}
+
+function stepsSection(steps: string[] | undefined): string[] {
+  return steps?.length ? [`## Steps\n\n${steps.map((line, i) => `${i + 1}. ${line}`).join('\n')}`] : [];
+}
+
+function routingSection(routing: RoutingInfo | null | undefined): string[] {
+  if (!routing) return [];
+  const lines = [
+    `**Component:** ${routing.componentId ? `\`${routing.componentId}\` (${routing.componentName ?? routing.componentId})` : 'none'}`,
+    `**Layer:** ${routing.layer ?? 'unknown'}`,
+    `**Assignee:** ${routing.assignee}`,
+    `**Reason:** ${routing.reason}`,
+    `**Signals:** ${routing.signals.join(', ')}`,
+  ];
+  return [`## Routing\n\n${lines.join('\n')}`];
 }
 
 export function buildDescription(f: DescriptionFields): string {
@@ -174,17 +207,74 @@ export function buildDescription(f: DescriptionFields): string {
     ? `${f.reporterName} (${f.reporterEmail})`
     : f.reporterName;
   const meta = [`**Reporter:** ${reporter}`, `**Severity:** ${f.tier}`];
-  if (f.area) meta.push(`**Area:** ${f.area}`);
   if (f.route) meta.push(`**Page:** \`${f.route}\``);
   if (f.url) meta.push(`**URL:** ${f.url}`);
   if (f.userAgent) meta.push(`**Browser:** ${f.userAgent}`);
 
   const parts = [meta.join('\n'), `## What happened\n\n${f.whatHappened.trim()}`];
   if (f.expected?.trim()) parts.push(`## Expected\n\n${f.expected.trim()}`);
+  parts.push(...stepsSection(f.steps), ...routingSection(f.routing));
   if (f.screenshotUrls.length > 0) {
     parts.push(
       `## Screenshots\n\n${f.screenshotUrls.map((u, i) => `![screenshot ${i + 1}](${u})`).join('\n\n')}`,
     );
   }
   return parts.join('\n\n');
+}
+
+export async function addComment(ctx: LinearCtx, issueId: string, body: string): Promise<boolean> {
+  const data = await linearRequest<{ commentCreate?: { success?: boolean } }>(
+    ctx,
+    `mutation AddComment($input: CommentCreateInput!) {
+      commentCreate(input: $input) { success }
+    }`,
+    { input: { issueId, body } },
+  );
+  return !!data.commentCreate?.success;
+}
+
+function screenshotsSection(urls: string[]): string[] {
+  return urls.length > 0
+    ? [`## Screenshots\n\n${urls.map((u, i) => `![screenshot ${i + 1}](${u})`).join('\n\n')}`]
+    : [];
+}
+
+function whoLine(name: string, email: string | null): string {
+  return email && email !== name ? `${name} (${email})` : name;
+}
+
+export interface AlsoReportedFields {
+  reporterName: string;
+  reporterEmail: string | null;
+  tier: string;
+  whatHappened: string;
+  expected: string | null;
+  route: string | null;
+  steps?: string[];
+  screenshotUrls: string[];
+}
+
+/** The comment added to an existing issue when someone picks "same problem". */
+export function buildAlsoReported(f: AlsoReportedFields): string {
+  const meta = [`**Also reported by:** ${whoLine(f.reporterName, f.reporterEmail)}`, `**Severity:** ${f.tier}`];
+  if (f.route) meta.push(`**Page:** \`${f.route}\``);
+  const parts = [meta.join('\n'), `## What happened\n\n${f.whatHappened.trim()}`];
+  if (f.expected?.trim()) parts.push(`## Expected\n\n${f.expected.trim()}`);
+  parts.push(...stepsSection(f.steps), ...screenshotsSection(f.screenshotUrls));
+  return parts.join('\n\n');
+}
+
+export interface FollowUpFields {
+  reporterName: string;
+  detail: string;
+  screenshotUrls: string[];
+}
+
+/** The comment added to an issue when its reporter adds detail. */
+export function buildFollowUp(f: FollowUpFields): string {
+  return [
+    `**Follow-up from the reporter:** ${f.reporterName}`,
+    `## Added detail\n\n${f.detail.trim()}`,
+    ...screenshotsSection(f.screenshotUrls),
+  ].join('\n\n');
 }
