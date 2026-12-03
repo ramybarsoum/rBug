@@ -20,7 +20,7 @@
     "test": "vitest run && node --test test/worker/slack-oauth.contract.mjs",
     "prepare": "npm run build"
   },
-  "dependencies": { "html-to-image": "^1.11.11" },
+  "dependencies": { "html-to-image": "^1.11.11", "yaml": "^2.8.1" },
   "peerDependencies": { "react": ">=18" },
   "peerDependenciesMeta": { "react": { "optional": true } },
   "devDependencies": {
