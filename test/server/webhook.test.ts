@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { expect, test } from 'vitest';
 import {
-  baseUrl, channelId, issue, linear, rbugDescription, reporterSlackId, setup, slackApi, threadTs, webhookSecret,
+  baseUrl, channelId, issue, linear, rbugDescription, setup, slackApi, slackStore, threadTs, webhookSecret,
 } from './fixtures.js';
 
 function webhook(change: Record<string, unknown> = {}, signature: 'valid' | 'missing' | 'wrong' = 'valid') {
@@ -51,23 +51,113 @@ test('ignores an issue update without a state change', async () => {
   expect(calls).toEqual([]);
 });
 
+const slackCalls = (calls: ReturnType<typeof setup>['calls'], method: string) =>
+  calls.filter((c) => c.url.href === `${slackApi}/${method}`);
+
 test.each([
-  { name: 'In progress', type: 'started', message: 'Status update:' },
-  { name: 'Done', type: 'completed', message: `<@${reporterSlackId}> Fixed:` },
-])('replies in the saved Slack thread when the state is $name', async ({ name, type, message }) => {
-  const { app, calls } = setup({}, { description, state: { name, type } });
+  { name: 'In progress', type: 'started', line: '*Status:*', reactions: [] },
+  { name: 'Done', type: 'completed', line: '*Fixed:*', reactions: ['white_check_mark'] },
+])('rewrites only the status line on the report message when the state is $name', async ({ name, type, line, reactions }) => {
+  const { app, calls, store } = setup({}, { description, state: { name, type } });
+  const original = structuredClone(store.message);
   const response = await app.handleLinearWebhook(webhook());
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ ok: true });
 
-  expect(calls).toHaveLength(2);
   expect(calls[0]).toMatchObject({ operation: 'Issue', body: { variables: { id: issue.id } } });
-  expect(calls[1]?.url.href).toBe(slackApi + '/chat.postMessage');
-  expect(calls[1]?.body).toMatchObject({
+  expect(calls.filter((c) => c.operation)).toHaveLength(1);
+  expect(slackCalls(calls, 'chat.postMessage')).toEqual([]);
+  const [update] = slackCalls(calls, 'chat.update');
+  expect(update?.body).toEqual({
     channel: channelId,
-    thread_ts: threadTs,
-    blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `${message} <${issue.url}|BUG-1> is now *${name}*.` } }],
+    ts: threadTs,
+    text: original.text,
+    blocks: [
+      original.blocks[0],
+      { type: 'section', block_id: 'rbug_status', text: { type: 'mrkdwn', text: `${line} <${issue.url}|BUG-1> is *${name}* · Assignee: <@U123ABC>` } },
+      original.blocks[1],
+    ],
   });
+  expect([...store.reactions]).toEqual(reactions);
+});
+
+test('two concurrent deliveries on two separate apps write identical chat.update bodies and post nothing', async () => {
+  const store = slackStore();
+  const options = { description, state: { name: 'Done', type: 'completed' }, slack: store };
+  const one = setup({}, options);
+  const two = setup({}, options);
+  const request = webhook();
+  const [a, b] = await Promise.all([one.app.handleLinearWebhook(request.clone()), two.app.handleLinearWebhook(request.clone())]);
+  expect([a.status, b.status]).toEqual([200, 200]);
+
+  const updates = [...slackCalls(one.calls, 'chat.update'), ...slackCalls(two.calls, 'chat.update')];
+  expect(updates).toHaveLength(2);
+  expect(JSON.stringify(updates[0]!.body)).toBe(JSON.stringify(updates[1]!.body));
+  expect([...slackCalls(one.calls, 'chat.postMessage'), ...slackCalls(two.calls, 'chat.postMessage')]).toEqual([]);
+  expect(store.message.blocks.filter((b) => (b as { block_id?: string }).block_id === 'rbug_status')).toHaveLength(1);
+  expect([...store.reactions]).toEqual(['white_check_mark']);
+});
+
+test('out-of-order deliveries end at the current Linear state, whatever the events say', async () => {
+  const store = slackStore();
+  const options = { description, state: { name: 'Done', type: 'completed' }, slack: store };
+  const { app, calls } = setup({}, options);
+  const older = webhook({ webhookTimestamp: Date.now() - 2_000, data: { id: issue.id, state: { name: 'In progress', type: 'started' } } });
+  const newer = webhook({ webhookTimestamp: Date.now() - 1_000, data: { id: issue.id, state: { name: 'Done', type: 'completed' } } });
+  // The newer event arrives first, then the stale one. Linear says Done throughout.
+  expect((await app.handleLinearWebhook(newer)).status).toBe(200);
+  expect((await app.handleLinearWebhook(older)).status).toBe(200);
+  const updates = slackCalls(calls, 'chat.update');
+  expect(updates).toHaveLength(2);
+  expect(JSON.stringify(updates[1]!.body)).toBe(JSON.stringify(updates[0]!.body));
+  expect(JSON.stringify(store.message)).toContain('is *Done*');
+  expect(JSON.stringify(store.message)).not.toContain('In progress');
+  expect([...store.reactions]).toEqual(['white_check_mark']);
+});
+
+test('already_reacted counts as success, and moving back removes the stale reaction (no_reaction is success)', async () => {
+  const store = slackStore();
+  store.reactions.add('white_check_mark');
+  const options = { description, state: { name: 'Done', type: 'completed' }, slack: store };
+  const done = setup({}, options);
+  const response = await done.app.handleLinearWebhook(webhook());
+  expect(response.status).toBe(200);
+  expect(slackCalls(done.calls, 'reactions.add')).toHaveLength(1);
+  expect([...store.reactions]).toEqual(['white_check_mark']);
+
+  options.state = { name: 'In progress', type: 'started' };
+  const reopened = setup({}, options);
+  expect((await reopened.app.handleLinearWebhook(webhook({ webhookTimestamp: Date.now() + 1 }))).status).toBe(200);
+  expect(slackCalls(reopened.calls, 'reactions.remove').map((c) => (c.body as { name: string }).name)).toEqual(['white_check_mark', 'no_entry_sign']);
+  expect([...store.reactions]).toEqual([]);
+  expect(JSON.stringify(store.message)).toContain('*Status:*');
+});
+
+test('a message without blocks gets one status line in its text, rewritten in place', async () => {
+  const store = slackStore();
+  store.message = { ts: threadTs, text: 'Old report\nrBug status: Status: BUG-1 is Todo · Assignee: unassigned', blocks: [] };
+  const { app } = setup({}, { description, state: { name: 'Done', type: 'completed' }, slack: store, assignee: null });
+  expect((await app.handleLinearWebhook(webhook())).status).toBe(200);
+  expect(store.message).toEqual({ ts: threadTs, text: 'Old report\nrBug status: Fixed: BUG-1 is Done · Assignee: unassigned', blocks: [] });
+});
+
+test('a Slack failure is a 502 so Linear retries', async () => {
+  for (const method of ['conversations.history', 'chat.update', 'reactions.add']) {
+    const { app } = setup({}, { description, state: { name: 'Done', type: 'completed' }, slackErrors: { [method]: 'internal_error' } });
+    expect((await app.handleLinearWebhook(webhook())).status).toBe(502);
+  }
+});
+
+test('a tampered body under a once-valid signature is refused with no Linear or Slack call', async () => {
+  const { app, calls } = setup({}, { description });
+  const genuine = webhook();
+  const tampered = new Request(genuine.url, {
+    method: 'POST',
+    headers: genuine.headers,
+    body: (await genuine.text()).replace(issue.id, '22222222-2222-2222-2222-222222222222'),
+  });
+  expect((await app.handleLinearWebhook(tampered)).status).toBe(401);
+  expect(calls).toEqual([]);
 });
 
 test('skips a state change when the issue has no thread reference', async () => {

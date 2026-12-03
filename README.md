@@ -2,7 +2,7 @@
 
 # rBug
 
-rBug adds a **Report bug** button to your app. A user can describe what went wrong and attach a screenshot. The report creates a Linear issue and a Slack thread. With a Linear webhook, status updates go back to the same thread.
+rBug adds a **Report bug** button to your app. A user can describe what went wrong and attach a screenshot. The report creates a Linear issue and a Slack thread. With a Linear webhook, the Slack report shows the issue's current status.
 
 Run rBug on your own backend with your app's existing sign-in. It uses your Slack workspace and Linear team. You need access to the host app's code and server configuration.
 
@@ -32,11 +32,16 @@ oauth_config:
     bot:
       - chat:write
       - files:write
+      - reactions:write
       - users:read.email
       - users:read
       - channels:read
       - groups:read
+      - channels:history
+      - groups:history
 ```
+
+`reactions:write` and the two `history` scopes are for [status sync](#status-sync): rBug reads the report message so it can rewrite only its own status line, and marks it with a reaction. An app installed before 0.5.4 needs to be reinstalled to grant them.
 
 ## Installing in another Slack workspace
 
@@ -267,19 +272,21 @@ This is the `linearSync` [feature](#features). To get Linear changes back into t
 
 To keep status changes flowing for issues filed before the signed block existed, pass a parser: `features: { linearSync: { legacyThread: legacySlackThread } }` (`legacySlackThread` is exported from `rbug/server` and reads the `**Slack channel:**` and `**Slack thread ts:**` lines). It is used only for status sync, only for an issue that has no `## rBug metadata` block, and only when the thread's channel is your configured `slack.channelId`, so an edited description cannot redirect posts to another channel. Follow-ups, joins and matches never use it.
 
-The thread gets a message when the status changes, when an issue is fixed (the reporter is mentioned), closed without a fix, or reopened, and when the assignee changes.
+Status sync does not post thread replies. On each verified delivery, rBug ignores the state in the event and reads the issue's current state from Linear (one GraphQL read). It then rewrites one status line on the original Slack report message with `chat.update` (state and assignee, for example *Fixed: BUG-1 is Done · Assignee: @dev*), and sets a reaction on that message: `white_check_mark` when the issue is completed, `no_entry_sign` when it is canceled (change it with `features: { linearSync: { canceledReaction: 'x' } }`), and neither when it is open again. Everything else on the message is left exactly as Slack stored it.
 
-The thread location is stored in a signed `## rBug metadata` block at the end of the Linear issue description. The signature is an HMAC keyed with `signingSecret` (falling back to your Linear API key, with a startup warning) and the issue id, and only a block that verifies is used, so text in a report or an edited description cannot send replies somewhere else. Don't edit or delete that block, or replies stop. Issues created by 0.4 and earlier have an unsigned block, so they are ignored. A webhook delivery is handled once: repeats of the same delivery are dropped.
+This is convergent, so it needs no shared store. The same Linear state always produces byte-identical Slack output, `already_reacted` and `no_reaction` count as success, and a late or repeated delivery re-renders whatever Linear says now. Two servers handling the same delivery, concurrent deliveries, and deliveries that arrive out of order all end with the message showing the current state. Each process also keeps a short in-memory list of recent deliveries as a shortcut. It is recorded before the Slack call and released if the update fails, so Linear's retry still runs. A failed Slack call answers 502 so Linear retries.
+
+The report message is found from a signed `## rBug metadata` block at the end of the Linear issue description. The signature is an HMAC keyed with `signingSecret` and the issue id, and only a block that verifies is used, so text in a report or an edited description cannot redirect updates to another message. Don't edit or delete that block, or status sync stops. Issues created by 0.4 and earlier have an unsigned block, so they are ignored unless you pass `legacyThread`.
 
 ### Signing secret and rotation
 
-Set `signingSecret` (`RBUG_SIGNING_SECRET`) to a random value of at least 32 bytes, kept separate from your Linear key. It signs the metadata block and the reporter reference. To rotate it:
+`signingSecret` (`RBUG_SIGNING_SECRET`) is required: a random value of at least 32 bytes (`openssl rand -hex 32`), kept separate from your Linear key. It signs the metadata block and the reporter reference. `npx rbug setup` generates one if your env file has none. Without it, the report, join, follow-up, matches and webhook routes answer 503 before any call to Linear or Slack, and `createBugApp` logs `signing_secret_missing` once at startup. There is no fallback to the Linear API key. `/config` and `/draft` don't sign anything, so they still answer. To rotate it:
 
 1. Generate a new secret.
 2. Set `signingSecret` to the new value and `previousSigningSecrets` (`RBUG_PREVIOUS_SIGNING_SECRETS`) to the old one. Old issues keep verifying, new issues are signed with the new secret.
 3. When the issues created under the old secret are no longer open, drop it from `previousSigningSecrets`.
 
-If you start from the Linear-key fallback, put the old Linear key in `previousSigningSecrets` the first time you set a secret. A `meta_invalid` warning in your logs (it names the issue, never its text) means an rBug issue has no block that verifies, usually a missing previous secret.
+If you ran 0.5.3 or earlier without a secret, your issues were signed with the Linear API key. Put that key in `previousSigningSecrets` when you set a secret, so those issues keep verifying. A `meta_invalid` warning in your logs (it names the issue, never its text) means an rBug issue has no block that verifies, usually a missing previous secret.
 
 ## Configuration
 
@@ -300,7 +307,7 @@ If you start from the Linear-key fallback, put the old Linear key in `previousSi
 | `RBUG_OPENAI_MODEL` | no | Defaults to `gpt-4.1-mini` |
 | `RBUG_NAME` | no | Your app's name, used in the draft prompt |
 | `RBUG_FEATURES` | no | Comma-separated modules to turn on: `steps`, `duplicates`, `followUps`, `linearSync`, `generatedTitles` |
-| `RBUG_SIGNING_SECRET` | recommended | At least 32 bytes (`openssl rand -hex 32`). Signs the metadata block and reporter reference in Linear issues. Without it rBug uses the Linear API key and warns at startup |
+| `RBUG_SIGNING_SECRET` | yes | At least 32 bytes (`openssl rand -hex 32`). Signs the metadata block and reporter reference in Linear issues. Without it, every route that signs or verifies answers 503 |
 | `RBUG_PREVIOUS_SIGNING_SECRETS` | no | Comma-separated older secrets, accepted for verification only |
 | `RBUG_ALLOWED_ORIGINS` | no | Comma-separated origins allowed to post |
 
@@ -401,7 +408,7 @@ createBugApp({
 | `duplicates` | off | Linear | Before sending, the widget asks `POST /matches` with the route and description. The server returns up to 3 open issues from the last 30 days: same page or component first, then Linear text search. "Same problem" adds the report as a comment on that issue and posts "Also reported:" in its Slack thread, instead of creating a new issue. | A comment on the existing issue. The signed reporter reference (see `followUps`) is stored on every new report while this is on, because it is how "your own report" is proved. |
 | `followUps` | off | Linear | The original reporter can add detail and screenshots to a report. It posts to the Linear issue and the Slack thread. Only the signed-in person who filed it is accepted. | A signed reference in the issue description: an HMAC of the issue id and your user id, keyed with your Linear key. It names nobody. Rotating the Linear key stops follow-ups on older issues. |
 | `generatedTitles` | off | `openai` | Writes a clearer issue title at creation and a one-line summary of vague candidate titles, using the configured OpenAI model. See [Titles](#features). | The generated title in the Linear issue (and so in Linear notifications and Slack previews). |
-| `linearSync` | on when `linear.webhookSecret` is set | `linear.webhookSecret`, Slack | Posts status changes, fixed, closed, reopened and assignee changes to the Slack thread. | The thread location, in the issue description (as before). |
+| `linearSync` | on when `linear.webhookSecret` is set | `linear.webhookSecret`, Slack | Keeps one status line on the Slack report message in step with Linear's current state and assignee, and sets a fixed or canceled reaction. No thread replies. | The report message location, in the issue description (as before). |
 
 With `steps` off the server refuses a report that includes `evidence` (HTTP 422). With `duplicates` off it refuses `duplicate_of` and `/matches` does not exist. With `followUps` off `/follow-up` does not exist. **Accounts.** If `getReporter` returns an `accountId` (for example an organization id, at most 128 characters), reports are stamped with it in the signed block and duplicates are shared across everyone in that account, in full, and never across accounts. A reporter with an account sees and can join only reports stamped with the same account. Another account's reports, and reports with no account, are not listed at all (not even redacted), and joining one gets the same 403 as any other report that cannot be joined. `canRead` receives `accountId` and can only narrow this further. A reporter with no `accountId` gets the behavior below.
 

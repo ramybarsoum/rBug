@@ -9,6 +9,8 @@ export interface ResolvedFeatures {
   followUps: boolean;
   linearSync: boolean;
   legacyThread?: (description: string) => { channelId: string; threadTs: string } | null;
+  /** Reaction added to the Slack report when the issue is canceled. */
+  canceledReaction: string;
   generatedTitles: boolean;
   /** Per-report gate for generated titles. Absent means always. */
   titleWhen?: NonNullable<Exclude<FeaturesConfig['generatedTitles'], boolean>>['when'];
@@ -79,10 +81,15 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
     if (!config.slack) throw new FeatureConfigError('features.linearSync needs Slack. Set slack.botToken and slack.channelId.');
   }
   const linearSync = f.linearSync === undefined ? !!secret : !!f.linearSync;
+  const canceledReaction = (typeof f.linearSync === 'object' ? f.linearSync.canceledReaction : undefined) ?? 'no_entry_sign';
+  if (!/^[a-z0-9_+'-]{1,64}$/.test(canceledReaction) || canceledReaction === 'white_check_mark') {
+    throw new FeatureConfigError('features.linearSync.canceledReaction must be a Slack emoji name such as no_entry_sign, other than white_check_mark.');
+  }
 
   return { steps, duplicates, followUps: !!f.followUps, linearSync,
     generatedTitles: !!f.generatedTitles,
     legacyThread: typeof f.linearSync === 'object' ? f.linearSync.legacyThread : undefined,
+    canceledReaction,
     titleWhen: typeof f.generatedTitles === 'object' ? f.generatedTitles.when : undefined,
   };
 }

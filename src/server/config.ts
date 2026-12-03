@@ -59,8 +59,15 @@ export interface FeaturesConfig {
   };
   /** Let the original reporter add detail to a report. Needs Linear. Default off. */
   followUps?: boolean;
-  /** Post Linear status changes to the Slack thread. Needs linear.webhookSecret. Default on when the secret is set. */
+  /**
+   * Keep the Slack report's status line in step with Linear. Needs linear.webhookSecret. Default on when the
+   * secret is set. Each verified webhook reads the issue's current state from Linear and rewrites the status
+   * line on the report's Slack message (chat.update), then sets a reaction: white_check_mark when completed,
+   * `canceledReaction` when canceled, none otherwise. No thread replies are posted.
+   */
   linearSync?: boolean | {
+    /** Slack emoji name added when the issue is canceled. Default no_entry_sign. */
+    canceledReaction?: string;
     /**
      * Finds the Slack thread of an issue filed before rBug wrote a signed block. Used only by status sync,
      * only for an issue with no signed block, and only when the thread's channel is `slack.channelId`.
@@ -104,8 +111,9 @@ export interface BugAppConfig {
   areas?: string[];
   /**
    * Secret (at least 32 bytes) that signs the metadata block and the reporter reference in Linear issues.
-   * Without it rBug falls back to the Linear API key and warns once, so rotating that key would
-   * invalidate every issue. Set RBUG_SIGNING_SECRET.
+   * Required by every route that signs or verifies (report, join, follow-up, matches, webhook): without it
+   * those routes answer 503 before any vendor call, and createBugApp logs `signing_secret_missing` once.
+   * There is no fallback to the Linear API key. Set RBUG_SIGNING_SECRET.
    */
   signingSecret?: string;
   /** Older signing secrets, accepted for verification only. Keep one while old issues are still open. */
