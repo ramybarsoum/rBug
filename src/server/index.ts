@@ -606,11 +606,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
                 : null,
               // Only the app's own failures: a request that succeeded, a third-party call (sign-in,
               // analytics) or a dropped request that later went through must never become the symptom.
-              failures: summary && evidence
-                ? pickTitleFailures(
-                    summary.failedRequests,
-                    evidence.events.flatMap((e) => (e.type === 'request' ? [e] : [])),
-                  )
+              failures: evidence
+                ? pickTitleFailures(evidence.events.flatMap((e) => (e.type === 'request' ? [e] : [])))
                 : undefined,
             }, budget)
           : null;

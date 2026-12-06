@@ -16,13 +16,15 @@ const IMAGE_TIMEOUT_MS = 10_000;
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
 const DIGIT_RUN = /\d{4,}/;
 const PHONE = /(?:\+?\d[\s().-]?){7,}/;
-const LINK = /https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|ai|app|co|us|cloud|gov|edu)\b/i;
+const LINK = /https?:\/\/|www\./i;
+/** A bare host name: three or more labels ending in letters (api.example.com), or a lowercase two-label name with a common ending (example.com). "ASP.NET" and "Node.js" are not hosts. */
+const HOST = /\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,}\b|\b[a-z0-9-]+\.(?:com|net|org|io|dev|ai|app|co|uk|us|cloud)\b/;
 
 /** Cleans model output into one plain line, or null when it could carry personal data or is unusable. */
 export function safePhrase(raw: string | null | undefined, max: number): string | null {
   const line = (raw ?? '').split('\n')[0]!.trim().replace(/^["'`]+|["'`]+$/g, '').replace(/[.\s]+$/, '').trim();
   if (line.length < 8) return null;
-  if (DIGIT_RUN.test(line) || EMAIL.test(line) || PHONE.test(line) || LINK.test(line)) return null;
+  if (DIGIT_RUN.test(line) || EMAIL.test(line) || PHONE.test(line) || LINK.test(line) || HOST.test(line)) return null;
   if (/(?:^|\s)\/[\w[:-]/.test(line)) return null;
   if (line.length <= max) return line;
   // Still too long: cut at a word boundary, no ellipsis, and drop words left dangling at the end.
@@ -157,21 +159,23 @@ export class SummaryCache {
   }
 }
 
-/** A failed request as the evidence summary lists it. */
-export interface TitleFailureInput { method: string; endpoint: string; status: number }
+/** A request as the evidence lists it, in time order. */
+export interface TitleRequest { method: string; endpoint: string; status: number }
 
 /**
- * The failures a title may use: requests to the app itself (a path, not another host), and not a
- * "no response" that a later request to the same endpoint answered. `later` lists every request in
- * time order so a recovered drop can be recognized.
+ * The failures a title may use, from every request in time order: requests to the app itself (a
+ * path, not another host), and not a "no response" that a later request with the same method and
+ * path answered. An earlier success never hides a later failure.
  */
-export function pickTitleFailures(
-  failed: TitleFailureInput[],
-  later: Array<{ method: string; endpoint: string; status: number }>,
-): string[] {
-  const recovered = (f: TitleFailureInput) =>
-    f.status === 0 && later.some((r) => r.endpoint === f.endpoint && r.status > 0 && r.status < 400);
-  return failed
-    .filter((f) => f.endpoint.startsWith('/') && !recovered(f))
-    .map((f) => `${f.method} ${f.endpoint} → ${f.status || 'no response'}`);
+export function pickTitleFailures(requests: TitleRequest[]): string[] {
+  const out: string[] = [];
+  requests.forEach((r, i) => {
+    const failed = r.status === 0 || r.status >= 400;
+    if (!failed || !r.endpoint.startsWith('/')) return;
+    const recovered = r.status === 0 && requests.slice(i + 1).some(
+      (later) => later.method === r.method && later.endpoint === r.endpoint && later.status > 0 && later.status < 400,
+    );
+    if (!recovered) out.push(`${r.method} ${r.endpoint} → ${r.status || 'no response'}`);
+  });
+  return out;
 }

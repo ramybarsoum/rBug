@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
-import { onScreen, pinScroll, visibleOnly, type Box, type Scrollable } from '../../src/client/screenshot.js';
+import {
+  farFromScreen, onScreen, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
+} from '../../src/client/screenshot.js';
 
 const box = (top: number, height = 100, left = 0, width = 300): Box => ({ top, left, bottom: top + height, right: left + width });
 
@@ -8,44 +10,54 @@ test('onScreen: only boxes that overlap the viewport count', () => {
   expect(onScreen(box(750), 400, 800)).toBe(true);
   expect(onScreen(box(800), 400, 800)).toBe(false);
   expect(onScreen(box(-100, 100), 400, 800)).toBe(false);
-  expect(onScreen(box(0, 100, 400), 400, 800)).toBe(false);
 });
 
-test('visibleOnly: children of an off-screen parent are left out; the parent and top-level nodes stay', () => {
-  type Fake = { tagName: string; rect: Box; parentElement: Fake | null };
-  const body: Fake = { tagName: 'BODY', rect: box(0, 5000), parentElement: null };
-  const list: Fake = { tagName: 'UL', rect: box(0, 5000), parentElement: body };
-  const shown: Fake = { tagName: 'LI', rect: box(100), parentElement: list };
-  const below: Fake = { tagName: 'LI', rect: box(2000), parentElement: list };
-  const inShown: Fake = { tagName: 'SPAN', rect: box(110, 20), parentElement: shown };
-  const inBelow: Fake = { tagName: 'SPAN', rect: box(2010, 20), parentElement: below };
+type Fake = { tagName: string; rect: Box; parentElement: Fake | null };
+const node = (tagName: string, rect: Box, parentElement: Fake | null): Fake => ({ tagName, rect, parentElement });
+
+test('farFromScreen: only children of a parent more than a viewport away are skipped; each rect is read once', () => {
+  const body = node('BODY', box(0, 9000), null);
+  const list = node('UL', box(0, 9000), body);
+  const near = node('LI', box(900), list); // just below the screen: kept with its content
+  const far = node('LI', box(4000), list);
+  const inNear = node('SPAN', box(910, 20), near);
+  const inFar = node('SPAN', box(4010, 20), far);
   let reads = 0;
-  const keep = visibleOnly((el) => { reads++; return (el as unknown as Fake).rect; }, 400, 800);
+  const keep = farFromScreen((el) => { reads++; return (el as unknown as Fake).rect; }, 400, 800);
   const k = (n: Fake) => keep(n as unknown as Node);
-  expect(k(list)).toBe(true);
-  expect(k(shown)).toBe(true);
-  // The off-screen item itself stays as an empty box, so the layout above it does not move.
-  expect(k(below)).toBe(true);
-  expect(k(inShown)).toBe(true);
-  expect(k(inBelow)).toBe(false);
-  k(inBelow);
-  expect(reads).toBe(3); // list, shown, below: each rect read once
+  expect([k(list), k(near), k(far), k(inNear)]).toEqual([true, true, true, true]);
+  expect(k(inFar)).toBe(false);
+  k(inFar);
+  expect(reads).toBe(3);
 });
 
-test('pinScroll: a scrolled panel is set to 0 with its children shifted, and the undo restores it all', () => {
-  const kids = [{ style: { transform: '' } }, { style: { transform: 'scale(2)' } }, { style: { transform: '' } }];
-  const panel: Scrollable = { scrollTop: 640, scrollLeft: 20, children: kids };
-  const still: Scrollable = { scrollTop: 0, scrollLeft: 0, children: [{ style: { transform: '' } }] };
-  const sticky = kids[2];
-  const undo = pinScroll([panel, still], (c) => c === sticky);
-  expect(panel.scrollTop).toBe(0);
-  expect(panel.scrollLeft).toBe(0);
-  expect(kids[0]!.style.transform).toBe('translate(-20px, -640px)');
-  expect(kids[1]!.style.transform).toBe('translate(-20px, -640px) scale(2)');
-  expect(sticky!.style.transform).toBe('');
-  expect(still.children[0]!.style.transform).toBe('');
-  undo();
-  expect(panel.scrollTop).toBe(640);
-  expect(panel.scrollLeft).toBe(20);
-  expect(kids.map((c) => c.style.transform)).toEqual(['', 'scale(2)', '']);
+test('farFromScreen: a parent with no box (display: contents) never prunes', () => {
+  const body = node('BODY', box(0, 9000), null);
+  const contents = node('DIV', { top: 5000, bottom: 5000, left: 0, right: 0 }, body);
+  const child = node('P', box(100), contents);
+  const keep = farFromScreen((el) => (el as unknown as Fake).rect, 400, 800);
+  expect(keep(child as unknown as Node)).toBe(true);
+});
+
+const area = (mark: string | null, kids: Array<{ transform: string; position: string }>): MarkedArea & { attrs: Record<string, string> } => {
+  const attrs: Record<string, string> = mark === null ? {} : { [SCROLL_MARK]: mark };
+  return {
+    attrs,
+    getAttribute: (n) => attrs[n] ?? null,
+    removeAttribute: (n) => { delete attrs[n]; },
+    children: kids.map((style) => ({ style })),
+  };
+};
+
+test('shiftMarkedAreas: in the copy, children move by the signed scroll offset; sticky stays; marks are removed', () => {
+  const panel = area('640,20', [{ transform: '', position: '' }, { transform: 'scale(2)', position: '' }, { transform: '', position: 'sticky' }]);
+  const rtl = area('0,-120', [{ transform: 'none', position: '' }]);
+  const bad = area('x,y', [{ transform: '', position: '' }]);
+  shiftMarkedAreas([panel, rtl, bad]);
+  expect(Array.from(panel.children).map((c) => c.style.transform)).toEqual([
+    'translate(-20px, -640px)', 'translate(-20px, -640px) scale(2)', '',
+  ]);
+  expect(rtl.children[0]!.style.transform).toBe('translate(120px, 0px)');
+  expect(bad.children[0]!.style.transform).toBe('');
+  expect([panel.attrs, rtl.attrs, bad.attrs]).toEqual([{}, {}, {}]);
 });

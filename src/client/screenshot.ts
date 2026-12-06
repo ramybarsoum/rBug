@@ -16,20 +16,24 @@ export function onScreen(box: Box, width: number, height: number): boolean {
 }
 
 /**
- * The capture filter: a node is left out when its parent is entirely off screen. The parent itself
- * stays as an empty box (its computed width and height are copied), so the layout of what is on
- * screen does not move, and the clone skips everything nobody can see. Rects are read once each.
+ * The capture filter that skips content far from the screen: a node is left out only when its
+ * parent has a real box that ends more than one viewport away from the screen. The parent itself
+ * stays (as an empty box with its computed size), so on-screen layout does not move. A parent with
+ * no box (`display: contents`) never prunes, and the one-viewport margin keeps an overflowing or
+ * positioned child that still reaches the screen. Rects are read once each.
  */
-export function visibleOnly(
+export function farFromScreen(
   rectOf: (el: Element) => Box,
   width: number,
   height: number,
 ): (node: Node) => boolean {
   const seen = new WeakMap<Element, boolean>();
-  const visible = (el: Element) => {
+  const far = (el: Element) => {
     let v = seen.get(el);
     if (v === undefined) {
-      v = onScreen(rectOf(el), width, height);
+      const r = rectOf(el);
+      const empty = r.bottom - r.top === 0 && r.right - r.left === 0;
+      v = !empty && (r.top > 2 * height || r.bottom < -height || r.left > 2 * width || r.right < -width);
       seen.set(el, v);
     }
     return v;
@@ -37,47 +41,37 @@ export function visibleOnly(
   return (node) => {
     const parent = node.parentElement;
     if (!parent || parent.tagName === 'HTML' || parent.tagName === 'BODY') return true;
-    return visible(parent);
+    return !far(parent);
   };
 }
 
-/** What the scroll pinning needs from an element, so it can be tested without a browser. */
-export interface Scrollable {
-  scrollTop: number;
-  scrollLeft: number;
-  children: ArrayLike<{ style: { transform: string } }>;
+/** The attribute that tells the copy how far an inner area was scrolled ("top,left"). */
+export const SCROLL_MARK = 'data-rbug-scroll';
+
+/** What the copy-side shift needs from an element, so it can be tested without a browser. */
+export interface MarkedArea {
+  getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
+  children: ArrayLike<{ style: { transform: string; position: string } }>;
 }
 
 /**
- * A clone of the page starts every inner scroll area at the top, so an error scrolled into view
- * inside a panel would be missing from the screenshot. Before the capture, each scrolled area is
- * set back to 0 and its children are shifted by the same amount: the page looks the same, and the
- * clone now shows what is on screen. Sticky children are left where they are (at scroll 0 they sit
- * at their natural place). Returns the undo, which the caller runs once the capture is done.
+ * A copy of the page starts every inner scroll area at the top, so an error scrolled into view
+ * inside a panel would be missing. In the copy only (the live page is never moved), each marked area
+ * shifts its children by its scroll offset, signed (so right-to-left and reversed areas work).
+ * Sticky children stay put: at scroll 0 they already sit at the top.
  */
-export function pinScroll(areas: Scrollable[], isSticky: (child: unknown) => boolean = () => false): () => void {
-  const undo: Array<() => void> = [];
-  for (const area of areas) {
-    const top = area.scrollTop;
-    const left = area.scrollLeft;
-    if (!top && !left) continue;
-    const shifted: Array<[{ style: { transform: string } }, string]> = [];
+export function shiftMarkedAreas(areas: ArrayLike<MarkedArea>): void {
+  for (const area of Array.from(areas)) {
+    const [top, left] = (area.getAttribute(SCROLL_MARK) ?? '').split(',').map(Number);
+    area.removeAttribute(SCROLL_MARK);
+    if (!Number.isFinite(top) || !Number.isFinite(left) || (!top && !left)) continue;
     for (const child of Array.from(area.children)) {
-      if (isSticky(child)) continue;
-      shifted.push([child, child.style.transform]);
-      child.style.transform = `translate(${-left}px, ${-top}px)${child.style.transform ? ` ${child.style.transform}` : ''}`;
+      if (child.style.position === 'sticky') continue;
+      const own = child.style.transform && child.style.transform !== 'none' ? ` ${child.style.transform}` : '';
+      child.style.transform = `translate(${-left!}px, ${-top!}px)${own}`;
     }
-    area.scrollTop = 0;
-    area.scrollLeft = 0;
-    undo.push(() => {
-      for (const [child, transform] of shifted) child.style.transform = transform;
-      area.scrollTop = top;
-      area.scrollLeft = left;
-    });
   }
-  return () => {
-    for (const step of undo.reverse()) step();
-  };
 }
 
 let captureLib: Promise<typeof import('html-to-image')> | null = null;
@@ -87,43 +81,67 @@ export function preloadCapture(): Promise<unknown> {
   return captureLib;
 }
 
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
 /**
  * Captures exactly what is on screen: the viewport at the current scroll position, including inner
- * scroll areas, without off-screen content. Overlays marked `data-rbug-overlay` and password
- * fields are left out.
+ * scroll areas, skipping content far off screen. The live page is not moved: scrolled areas only
+ * get a temporary data attribute, removed afterwards. Overlays marked `data-rbug-overlay` and
+ * password fields are left out.
  */
 export async function captureScreenshot(): Promise<File> {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  const { toBlob } = await preloadCapture() as typeof import('html-to-image');
+  const { toSvg } = await preloadCapture() as typeof import('html-to-image');
   const root = document.documentElement;
   const { innerWidth, innerHeight, scrollX, scrollY } = window;
   const { width, height } = getComputedStyle(root);
-  const areas: Scrollable[] = Array.from(document.querySelectorAll<HTMLElement>('body *'))
-    .filter((el) => el.scrollTop > 0 || el.scrollLeft > 0)
-    .map((el) => ({
-      get scrollTop() { return el.scrollTop; },
-      set scrollTop(v: number) { el.scrollTop = v; },
-      get scrollLeft() { return el.scrollLeft; },
-      set scrollLeft(v: number) { el.scrollLeft = v; },
-      // Only element children with a style can be shifted (SVG and HTML both have one).
-      children: Array.from(el.children).filter((c): c is HTMLElement | SVGElement => 'style' in c),
-    }));
-  const unpin = pinScroll(areas, (child) => child instanceof Element && getComputedStyle(child).position === 'sticky');
+  const marked: HTMLElement[] = [];
   try {
-    const keep = visibleOnly((el) => el.getBoundingClientRect(), innerWidth, innerHeight);
-    const blob = await toBlob(root, {
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+      if (el.scrollTop || el.scrollLeft) {
+        marked.push(el);
+        el.setAttribute(SCROLL_MARK, `${el.scrollTop},${el.scrollLeft}`);
+      }
+    }
+    const keep = farFromScreen((el) => el.getBoundingClientRect(), innerWidth, innerHeight);
+    const svgUrl = await toSvg(root, {
       width: innerWidth,
       height: innerHeight,
-      pixelRatio: Math.min(1, MAX_SIDE / Math.max(innerWidth, innerHeight)),
       skipFonts: true,
       style: { width, height, transform: `translate(${-scrollX}px, ${-scrollY}px)` },
       filter: (node) =>
         !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]'))
         && keep(node),
     });
+    let url = svgUrl;
+    if (marked.length) {
+      const prefix = 'data:image/svg+xml;charset=utf-8,';
+      const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
+      shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
+      url = prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc));
+    }
+    const img = await loadImage(url);
+    const ratio = Math.min(1, MAX_SIDE / Math.max(innerWidth, innerHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(innerWidth * ratio);
+    canvas.height = Math.round(innerHeight * ratio);
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not create screenshot.');
+    context.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
     return pngFile(blob, 'bug-screenshot.png');
   } finally {
-    unpin();
+    for (const el of marked) {
+      try { el.removeAttribute(SCROLL_MARK); } catch { /* keep removing the rest */ }
+    }
   }
 }
 

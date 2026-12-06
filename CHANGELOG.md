@@ -2,9 +2,9 @@
 
 ## 0.5.6
 
-- `captureScreenshot()` captures exactly what is on screen. Inner scroll areas keep their scroll position (they used to come out scrolled to the top, so an error near the bottom of a panel was missing), and content outside the viewport is skipped, which makes the capture faster on long pages. New `preloadCapture()` loads the capture code ahead of time.
-- Titles use only failures from the app itself: a failed request to another host (a sign-in provider, analytics) is never sent, nor a "no response" that a later request to the same path answered.
-- The title output filter also rejects bare host names (`example.com`), not only `http://` and `www.` links.
+- `captureScreenshot()` captures exactly what is on screen. Inner scroll areas keep their scroll position in the screenshot (they used to come out scrolled to the top, so an error near the bottom of a panel was missing). The live page is never moved: scrolled areas get a temporary `data-rbug-scroll` attribute and the shift happens only in the copy. Content more than a viewport away from the screen is skipped, which makes the capture faster on long pages. New `preloadCapture()` loads the capture code ahead of time.
+- Titles use only failures from the app itself: a failed request to another host (a sign-in provider, analytics) is never sent, nor a "no response" that a later request with the same method and path answered. An earlier success never hides a later failure.
+- The title output filter also rejects bare host names (`api.example.com`, lowercase `example.com`), not only `http://` and `www.` links. Names like `ASP.NET` and `Node.js` still pass.
 - The report keeps `current_url` up to 2000 characters (was 500). The host decides what it sends.
 
 ## 0.5.5
