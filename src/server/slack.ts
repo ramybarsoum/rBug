@@ -77,14 +77,14 @@ export async function postReport(
   const heading = r.area ? `${r.tier}: ${r.area}` : `${r.tier} bug report`;
   const meta = [`*Reporter:* ${slackEscape(r.reporterName)}`];
   if (mention) meta.push(`*Assigned engineer:* ${mention}`);
-  if (r.routingReason) meta.push(`*Routing:* ${slackEscape(r.routingReason)}`);
+  if (r.routingReason) meta.push(`*Routing:* ${slackEscape(r.routingReason.length > 300 ? `${r.routingReason.slice(0, 299)}…` : r.routingReason)}`);
   if (r.reporterEmail && r.reporterEmail !== r.reporterName) {
     meta.push(`*Email:* ${slackEscape(r.reporterEmail)}`);
   }
   // The link carries the whole address; the label is cut, so a long address can't push the section
   // over Slack's 3000-character limit.
   if (r.url) meta.push(`*URL:* <${r.url}|${slackEscape(r.url.length > 80 ? `${r.url.slice(0, 79)}…` : r.url)}>`);
-  if (r.route) meta.push(`*Route:* ${slackEscape(r.route)}`);
+  if (r.route) meta.push(`*Route:* ${slackEscape(r.route.length > 200 ? `${r.route.slice(0, 199)}…` : r.route)}`);
   meta.push(
     r.issue
       ? `*Linear:* <${r.issue.url}|${slackEscape(r.issue.identifier)}>`

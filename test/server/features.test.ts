@@ -1304,3 +1304,23 @@ test('the Slack report keeps the whole address in the link and cuts only its lab
   expect(meta).toContain(address);
   expect(meta).toContain('…>');
 });
+
+test.each([
+  ['a words title that shares nothing with the words', { source: 'words', visible_error: '', title: 'Patient age is calculated wrong' }],
+  ['screenshot text that the title does not use', { source: 'screenshot', visible_error: 'Network request failed', title: 'Patient age is calculated wrong' }],
+  ['screenshot text too short to be a message', { source: 'screenshot', visible_error: 'Age 4', title: 'Age shows 4' }],
+  ['a failures title with no failed requests', { source: 'failures', visible_error: '', title: 'Save request fails' }],
+])('titles with a screenshot: an ungrounded answer (%s) keeps the reporter\'s first line', async (_name, answer) => {
+  const config = { ...titled, features: { generatedTitles: { screenshots: true } } };
+  const { app, calls } = setup(config, { users: [], titleReply: JSON.stringify(answer) });
+  await app.handleReport(post({ ...longReport, what_happened: 'Check the report in the attached screenshot', screenshots: [screenshot] }));
+  expect(createdTitle(calls)).toBe('[P2] Check the report in the attached screenshot');
+});
+
+test('the Slack report stays under 3000 characters with a long path', async () => {
+  const address = `https://app.example/${'segment/'.repeat(240)}end`;
+  const { app, calls } = setup({ ownership: registry }, { users: [] });
+  await app.handleReport(post({ ...report, current_url: address }));
+  const blocks = (calls.find((c) => c.url.pathname === '/api/chat.postMessage')?.body as { blocks: Array<{ text?: { text: string } }> }).blocks;
+  for (const b of blocks) if (b.text) expect(b.text.text.length).toBeLessThan(3000);
+});

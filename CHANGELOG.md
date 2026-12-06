@@ -2,10 +2,10 @@
 
 ## 0.5.7
 
-- Fixed blank screenshots on phones (WebKit). With no scrolled area, the capture is the plain one 0.5.5 used. With one, the shifted copy is decoded and given a frame before it is drawn, drawn twice, and checked: if it comes out blank, the plain capture is used instead.
+- Fixed blank screenshots on phones (WebKit). Every capture is checked for a blank render on a 96 x 96 copy. The shifted copy (used when something is scrolled) is decoded and given a frame, drawn twice, and falls back to the plain capture if it is blank or fails in any step. The plain capture gets three tries, and one that is still blank is not attached at all, so a white screenshot never reaches Linear or Slack.
 - `preloadCapture()` no longer keeps a failed load, so one network hiccup can't disable screenshots for the page session.
-- With a screenshot attached, the title model answers in JSON and must copy the error text it read from the screenshot. A screenshot-based title without that text is dropped and the reporter's first line is kept, so a blank or unclear image can't produce an invented symptom. The prompt also says a blank or unreadable screenshot shows nothing.
-- The Slack report's URL label is cut at 80 characters (the link keeps the whole address), so a long address can't push the section over Slack's 3000-character limit.
+- With a screenshot attached, the title model answers in JSON with its source. Every title must share real words with that source: the error text copied from the screenshot (at least 8 characters), the reporter's words, or the failed requests. An ungrounded title is dropped and the reporter's first line is kept, so a blank or unclear image can't produce an invented symptom. The prompt also says a blank or unreadable screenshot shows nothing.
+- The Slack report's URL label is cut at 80 characters (the link keeps the whole address), and the shown route and routing reason are cut too, so a long address can't push the section over Slack's 3000-character limit.
 
 ## 0.5.6
 

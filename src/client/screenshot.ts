@@ -82,7 +82,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 /** Draws the image, twice on purpose (WebKit can paint the first draw of an SVG blank). */
-async function drawn(img: HTMLImageElement, width: number, height: number): Promise<HTMLCanvasElement | null> {
+async function drawn(img: HTMLImageElement, width: number, height: number): Promise<Blob | null> {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -92,12 +92,29 @@ async function drawn(img: HTMLImageElement, width: number, height: number): Prom
   await frame();
   context.clearRect(0, 0, width, height);
   context.drawImage(img, 0, 0, width, height);
-  const probe = document.createElement('canvas');
-  probe.width = 24;
-  probe.height = 24;
-  const small = probe.getContext('2d');
-  small?.drawImage(canvas, 0, 0, 24, 24);
-  return small && isUniform(small.getImageData(0, 0, 24, 24).data) ? null : canvas;
+  return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+}
+
+/**
+ * True when the image came out blank. Checked on a 96 x 96 copy, so a sparse page with small text
+ * still shows. If the check itself can't run (no `createImageBitmap`, a tainted canvas), the image
+ * is treated as not blank rather than thrown away.
+ */
+async function looksBlank(blob: Blob | null): Promise<boolean> {
+  if (!blob) return true;
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const probe = document.createElement('canvas');
+    probe.width = 96;
+    probe.height = 96;
+    const context = probe.getContext('2d');
+    if (!context) return false;
+    context.drawImage(bitmap, 0, 0, 96, 96);
+    bitmap.close();
+    return isUniform(context.getImageData(0, 0, 96, 96).data);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -124,7 +141,16 @@ export async function captureScreenshot(): Promise<File> {
       // screen, and a screenshot that misses it is worse than a slower one.
       !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
   };
-  const plain = async () => pngFile(await toBlob(root, { ...options, pixelRatio: ratio }), 'bug-screenshot.png');
+  // The plain capture, checked: WebKit can paint it blank on a cold first try, so it gets three
+  // tries, and a capture that is still blank is not attached at all.
+  const plain = async (): Promise<File> => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const blob = await toBlob(root, { ...options, pixelRatio: ratio });
+      if (!(await looksBlank(blob))) return pngFile(blob, 'bug-screenshot.png');
+      await frame();
+    }
+    throw new Error('Could not create screenshot.');
+  };
 
   const marked: HTMLElement[] = [];
   try {
@@ -135,17 +161,21 @@ export async function captureScreenshot(): Promise<File> {
       }
     }
     if (!marked.length) return await plain();
-    const svgUrl = await toSvg(root, options);
-    const prefix = 'data:image/svg+xml;charset=utf-8,';
-    const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
-    // Text the XML parser refuses gives a parsererror document: use the plain capture then.
-    if (doc.querySelector('parsererror')) return await plain();
-    shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
-    const img = await loadImage(prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc)));
-    const canvas = await drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
-    if (!canvas) return await plain();
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-    return pngFile(blob, 'bug-screenshot.png');
+    // Any failure in the shifted copy (parse, render, read back, encode) falls back to the plain one.
+    try {
+      const svgUrl = await toSvg(root, options);
+      const prefix = 'data:image/svg+xml;charset=utf-8,';
+      const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
+      if (!doc.querySelector('parsererror')) {
+        shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
+        const img = await loadImage(prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc)));
+        const blob = await drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
+        if (!(await looksBlank(blob))) return pngFile(blob, 'bug-screenshot.png');
+      }
+    } catch {
+      // fall through to the plain capture
+    }
+    return await plain();
   } finally {
     for (const el of marked) {
       try { el.removeAttribute(SCROLL_MARK); } catch { /* keep removing the rest */ }

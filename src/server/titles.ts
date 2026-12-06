@@ -66,11 +66,26 @@ If no source names a problem, return exactly NONE.`;
  * the screenshot. A screenshot-based title without that text is dropped, so a blank or unclear
  * image can never be turned into an invented symptom. The copied text is only checked, never kept.
  */
-const SHOT_ANSWER = `Answer only with JSON: {"source": "words" | "screenshot" | "failures" | "none", "visible_error": "the exact error text you read in the screenshot, or empty", "title": "the title, or empty"}.
-Set source to "screenshot" only when you copied a real error message from the screenshot into visible_error.`;
+const SHOT_ANSWER = `Answer only with JSON (this replaces "return exactly NONE": use source "none" instead): {"source": "words" | "screenshot" | "failures" | "none", "visible_error": "the exact error text you read in the screenshot, or empty", "title": "the title, or empty"}.
+Set source to "screenshot" only when you copied a real error message from the screenshot into visible_error. The title must use words from its source.`;
+
+const STOP = new Set('the a an is are was were of to in on at for and or it this that with not when after before from page screen report screenshot attached check'.split(' '));
+/** The meaningful words of a text: four letters or more, lower case, minus common filler. */
+function words(text: string): Set<string> {
+  return new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((w) => !STOP.has(w)));
+}
+/** True when the title shares at least one meaningful word with its source. */
+function grounded(title: string, source: string): boolean {
+  const from = words(source);
+  for (const w of words(title)) if (from.has(w) || from.has(w.replace(/s$/, '')) || from.has(`${w}s`)) return true;
+  return false;
+}
 
 /** Reads the JSON answer: the title, or null when it is unsupported. */
-export function titleFromShotAnswer(raw: string): string | null {
+export function titleFromShotAnswer(
+  raw: string,
+  sources: { description: string; failures?: string[] } = { description: '' },
+): string | null {
   let answer: { source?: unknown; visible_error?: unknown; title?: unknown };
   try {
     answer = JSON.parse(raw) as typeof answer;
@@ -80,10 +95,13 @@ export function titleFromShotAnswer(raw: string): string | null {
   const title = typeof answer.title === 'string' ? answer.title.trim() : '';
   if (!title || answer.source === 'none' || NONE.test(title)) return null;
   if (!['words', 'screenshot', 'failures'].includes(answer.source as string)) return null;
+  // Every answer must be grounded in what it claims to come from, so an invented symptom is dropped.
   if (answer.source === 'screenshot') {
     const seen = typeof answer.visible_error === 'string' ? answer.visible_error.trim() : '';
-    if (seen.length < 4) return null;
+    if (seen.length < 8 || !/\p{L}{3,}/u.test(seen) || !grounded(title, seen)) return null;
   }
+  if (answer.source === 'words' && !grounded(title, sources.description)) return null;
+  if (answer.source === 'failures' && !(sources.failures?.length && grounded(title, `${sources.failures.join(' ')} request requests fails failed failing error`))) return null;
   return title;
 }
 
@@ -132,7 +150,7 @@ export async function generatePhrase(
     const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const raw = body.choices?.[0]?.message?.content?.trim() ?? '';
     if (shot) {
-      const fromShot = titleFromShotAnswer(raw);
+      const fromShot = titleFromShotAnswer(raw, { description: input.description, failures: input.failures });
       return fromShot === null ? null : safePhrase(fromShot, max);
     }
     if (NONE.test(raw.replace(/^["'`]+|["'`.]+$/g, ''))) return null;
