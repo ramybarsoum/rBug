@@ -536,7 +536,9 @@ test('titles: the screenshot is sent only when generatedTitles.screenshots is on
   await off.app.handleReport(post({ ...longReport, screenshots: [screenshot] }));
   expect(JSON.stringify(titleRequest(off.calls))).not.toContain('image_url');
 
-  const on = setup({ ...titled, features: { generatedTitles: { screenshots: true } } }, { users: [], titleReply: 'Save button shows an error' });
+  const on = setup({ ...titled, features: { generatedTitles: { screenshots: true } } }, {
+    users: [], titleReply: JSON.stringify({ source: 'screenshot', visible_error: 'Save failed (500)', title: 'Save button shows an error' }),
+  });
   await on.app.handleReport(post({ ...longReport, what_happened: 'Check the report in the attached screenshot', screenshots: [screenshot] }));
   const parts = titleRequest(on.calls).messages[1]!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
   expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Check the report in the attached screenshot') });
@@ -1268,4 +1270,72 @@ test('titles: a drop on a masked path is kept even if a later request on that ma
   const { app, calls } = setup(config, { users: [], titleReply: 'NONE' });
   await app.handleReport(post({ ...longReport, evidence: withSteps(drop, other).steps }));
   expect(titleRequest(calls).messages[1]!.content as string).toMatch(/Failed requests:\nGET \/api\/\S+ → no response$/);
+});
+
+test.each([
+  ['a screenshot title with no copied error text (a blank image)', { source: 'screenshot', visible_error: '', title: 'Patient age is calculated wrong' }],
+  ['source none', { source: 'none', visible_error: '', title: '' }],
+  ['an unknown source', { source: 'guess', visible_error: '', title: 'Something broke on the page' }],
+])('titles with a screenshot: %s keeps the reporter\'s first line', async (_name, answer) => {
+  const config = { ...titled, features: { generatedTitles: { screenshots: true } } };
+  const { app, calls } = setup(config, { users: [], titleReply: JSON.stringify(answer) });
+  await app.handleReport(post({ ...longReport, what_happened: 'Check the report in the attached screenshot', screenshots: [screenshot] }));
+  expect(createdTitle(calls)).toBe('[P2] Check the report in the attached screenshot');
+  const body = openaiCalls(calls)[0]!.body as { response_format?: { type: string }; messages: Array<{ content: unknown }> };
+  expect(body.response_format).toEqual({ type: 'json_object' });
+  expect(body.messages[0]!.content as string).toMatch(/visible_error/);
+});
+
+test('titles with a screenshot: words-based answers need no copied text', async () => {
+  const config = { ...titled, features: { generatedTitles: { screenshots: true } } };
+  const reply = JSON.stringify({ source: 'words', visible_error: '', title: 'Requests list stops short of the screen' });
+  const { app, calls } = setup(config, { users: [], titleReply: reply });
+  await app.handleReport(post({ ...longReport, screenshots: [screenshot] }));
+  expect(createdTitle(calls)).toBe('[P2] Concierge requests: Requests list stops short of the screen');
+});
+
+test('the Slack report keeps the whole address in the link and cuts only its label', async () => {
+  const address = `https://app.example/concierge?q=${'z'.repeat(1500)}`;
+  const { app, calls } = setup({ ownership: registry }, { users: [] });
+  await app.handleReport(post({ ...report, current_url: address }));
+  const blocks = (calls.find((c) => c.url.pathname === '/api/chat.postMessage')?.body as { blocks: Array<{ text?: { text: string } }> }).blocks;
+  const meta = blocks.find((b) => b.text?.text.includes('*URL:*'))!.text!.text;
+  expect(meta.length).toBeLessThan(3000);
+  expect(meta).toContain(address);
+  expect(meta).toContain('…>');
+});
+
+test.each([
+  ['a words title that shares nothing with the words', { source: 'words', visible_error: '', title: 'Patient age is calculated wrong' }],
+  ['screenshot text that the title does not use', { source: 'screenshot', visible_error: 'Network request failed', title: 'Patient age is calculated wrong' }],
+  ['screenshot text too short to be a message', { source: 'screenshot', visible_error: 'Age 4', title: 'Age shows 4' }],
+  ['a failures title with no failed requests', { source: 'failures', visible_error: '', title: 'Save request fails' }],
+])('titles with a screenshot: an ungrounded answer (%s) keeps the reporter\'s first line', async (_name, answer) => {
+  const config = { ...titled, features: { generatedTitles: { screenshots: true } } };
+  const { app, calls } = setup(config, { users: [], titleReply: JSON.stringify(answer) });
+  await app.handleReport(post({ ...longReport, what_happened: 'Check the report in the attached screenshot', screenshots: [screenshot] }));
+  expect(createdTitle(calls)).toBe('[P2] Check the report in the attached screenshot');
+});
+
+test('the Slack report stays under 3000 characters with a long path', async () => {
+  const address = `https://app.example/${'segment/'.repeat(240)}end`;
+  const { app, calls } = setup({ ownership: registry }, { users: [] });
+  await app.handleReport(post({ ...report, current_url: address }));
+  const blocks = (calls.find((c) => c.url.pathname === '/api/chat.postMessage')?.body as { blocks: Array<{ text?: { text: string } }> }).blocks;
+  for (const b of blocks) if (b.text) expect(b.text.text.length).toBeLessThan(3000);
+});
+
+test('titles with a screenshot: a second line cannot ground an invented first line', async () => {
+  const { titleFromShotAnswer } = await import('../../src/server/titles.js');
+  const raw = JSON.stringify({ source: 'words', visible_error: '', title: 'Patient age is calculated wrong\nPortal' });
+  expect(titleFromShotAnswer(raw, { description: 'Portal opens slowly' })).toBeNull();
+});
+
+test('titles with a screenshot: a failures title must match the failed request itself', async () => {
+  const { titleFromShotAnswer } = await import('../../src/server/titles.js');
+  const failures = ['GET /api/status → 503'];
+  const invented = JSON.stringify({ source: 'failures', visible_error: '', title: 'Payroll error deletes invoices' });
+  expect(titleFromShotAnswer(invented, { description: 'x', failures })).toBeNull();
+  const real = JSON.stringify({ source: 'failures', visible_error: '', title: 'Status check request fails with 503' });
+  expect(titleFromShotAnswer(real, { description: 'x', failures })).toBe('Status check request fails with 503');
 });

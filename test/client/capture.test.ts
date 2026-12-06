@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  onScreen, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
+  isUniform, onScreen, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
 } from '../../src/client/screenshot.js';
 
 const box = (top: number, height = 100, left = 0, width = 300): Box => ({ top, left, bottom: top + height, right: left + width });
@@ -33,4 +33,13 @@ test('shiftMarkedAreas: in the copy, children move by the signed scroll offset; 
   expect(rtl.children[0]!.style.transform).toBe('translate(120px, 0px)');
   expect(bad.children[0]!.style.transform).toBe('');
   expect([panel.attrs, rtl.attrs, bad.attrs]).toEqual([{}, {}, {}]);
+});
+
+test('isUniform: a blank render is detected, a real picture is not', () => {
+  const white = new Array(24 * 24 * 4).fill(255);
+  expect(isUniform(white)).toBe(true);
+  const page = white.slice();
+  page[400] = 20; // one dark pixel of text
+  expect(isUniform(page)).toBe(false);
+  expect(isUniform([250, 250, 250, 255, 253, 251, 249, 255])).toBe(true); // within tolerance
 });

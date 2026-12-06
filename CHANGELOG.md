@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.7
+
+- Fixed blank screenshots on phones (WebKit). Every capture is checked for a blank render on a 96 x 96 copy. The shifted copy (used when something is scrolled) is decoded and given a frame, drawn twice, and falls back to the plain capture if it is blank or fails in any step. The plain capture gets three tries, and one that is still blank is not attached at all, so a white screenshot never reaches Linear or Slack.
+- `preloadCapture()` no longer keeps a failed load, so one network hiccup can't disable screenshots for the page session.
+- With a screenshot attached, the title model answers in JSON with its source. Every title must share real words with that source: the error text copied from the screenshot (at least 8 characters), the reporter's words, or the failed requests. An ungrounded title is dropped and the reporter's first line is kept, so a blank or unclear image can't produce an invented symptom. The prompt also says a blank or unreadable screenshot shows nothing.
+- The Slack report's URL label is cut at 80 characters (the link keeps the whole address), and the shown route and routing reason are cut too, so a long address can't push the section over Slack's 3000-character limit.
+
 ## 0.5.6
 
 - `captureScreenshot()` captures exactly what is on screen. Inner scroll areas keep their scroll position in the screenshot (they used to come out scrolled to the top, so an error near the bottom of a panel was missing). The live page is never moved: scrolled areas get a temporary `data-rbug-scroll` attribute and the shift happens only in the copy. New `preloadCapture()` loads the capture code ahead of time so the first capture is faster. Known limits: bare text directly inside a scrolled area isn't shifted, and a sticky header shows at its unscrolled place.
