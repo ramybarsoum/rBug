@@ -1194,3 +1194,78 @@ test('linearSync as an object enables the module and is validated like true', ()
   expect(() => createBugApp({ getReporter, linear: { apiKey: 'k', teamId: 't' }, slack, features: { linearSync: {} } })).toThrow('features.linearSync needs linear.webhookSecret');
   expect(() => createBugApp({ getReporter, linear: { apiKey: 'k', teamId: 't', webhookSecret: 's' }, slack, features: { linearSync: {} } })).not.toThrow();
 });
+
+test('titles: third-party failures never reach the title request', async () => {
+  const config = { ...titled, features: { ...titled.features, steps: true } };
+  const clerk = { type: 'request', offset_ms: -4000, method: 'POST', endpoint: 'sought-hermit-53.clerk.accounts.dev', status: 0, duration_ms: 50 };
+  const drop = { type: 'request', offset_ms: -3500, method: 'GET', endpoint: '/api/concierge/list', status: 0, duration_ms: 40 };
+  const recovered = { type: 'request', offset_ms: -3000, method: 'GET', endpoint: '/api/concierge/list', status: 200, duration_ms: 120 };
+  const { app, calls } = setup(config, { users: [], titleReply: 'NONE' });
+  await app.handleReport(post({ ...longReport, evidence: withSteps(clerk, drop, recovered).steps }));
+  const user = titleRequest(calls).messages[1]!.content as string;
+  expect(user).not.toContain('clerk');
+  // The drop sits on a masked path, so the later success can't prove it recovered: it stays.
+  expect(user).toMatch(/Failed requests:\nGET \/api\/\S+ → no response$/);
+});
+
+test('titles: a drop that a later request on the same unmasked path answered is left out', async () => {
+  const { pickTitleFailures } = await import('../../src/server/titles.js');
+  expect(pickTitleFailures([
+    { method: 'GET', endpoint: '/health', status: 0 },
+    { method: 'GET', endpoint: '/health', status: 200 },
+    { method: 'POST', endpoint: '/health', status: 0 },
+  ])).toEqual(['POST /health → no response']);
+});
+
+test('titles: a real failure survives next to filtered ones, and an earlier success never hides a later failure', async () => {
+  const config = { ...titled, features: { ...titled.features, steps: true } };
+  const ok = { type: 'request', offset_ms: -5000, method: 'POST', endpoint: '/api/concierge/save', status: 200, duration_ms: 90 };
+  const dropped = { type: 'request', offset_ms: -4000, method: 'POST', endpoint: '/api/concierge/save', status: 0, duration_ms: 40 };
+  const clerk = { type: 'request', offset_ms: -3000, method: 'POST', endpoint: 'sought-hermit-53.clerk.accounts.dev', status: 0, duration_ms: 50 };
+  const { app, calls } = setup(config, { users: [], titleReply: 'NONE' });
+  await app.handleReport(post({ ...longReport, evidence: withSteps(ok, dropped, clerk).steps }));
+  const user = titleRequest(calls).messages[1]!.content as string;
+  expect(user).toMatch(/Failed requests:\nPOST \/api\/concierge\/\S+ → no response$/);
+  expect(user).not.toContain('clerk');
+});
+
+test.each(['ASP.NET page throws on save', 'Node.js worker fails on report.pdf upload'])(
+  'titles: names that only look like hosts still pass (%s)', async (reply) => {
+    const { app, calls } = setup(titled, { users: [], titleReply: reply });
+    await app.handleReport(post(longReport));
+    expect(createdTitle(calls)).toBe(`[P2] Concierge requests: ${reply}`);
+  },
+);
+
+test.each(['Requests to sought-hermit-53.clerk.accounts.dev time out', 'Login fails on example.com for the page'])(
+  'titles: a bare host name in the output is rejected (%s)', async (reply) => {
+    const { app, calls } = setup(titled, { users: [], titleReply: reply });
+    await app.handleReport(post(longReport));
+    expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+  },
+);
+
+test('the report keeps the page address up to 2000 characters, query and fragment included', async () => {
+  const address = `https://app.example/concierge?patient=unassigned&q=${'x'.repeat(600)}#row-3`;
+  const tooLong = `https://app.example/concierge?q=${'y'.repeat(2_100)}END`;
+  const { app, calls } = setup({ ownership: registry }, { users: [] });
+  await app.handleReport(post({ ...report, current_url: address }));
+  const input = (calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
+  expect(input.description).toContain('patient=unassigned');
+  expect(input.description).toContain('#row-3');
+  const long = setup({ ownership: registry }, { users: [] });
+  await long.app.handleReport(post({ ...report, current_url: tooLong }));
+  const longInput = (long.calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
+  expect(longInput.description).not.toContain('END');
+  const slackText = JSON.stringify(long.calls.find((c) => c.url.pathname === '/api/chat.postMessage')?.body ?? '');
+  expect(slackText).not.toContain('END');
+});
+
+test('titles: a drop on a masked path is kept even if a later request on that masked path worked', async () => {
+  const config = { ...titled, features: { ...titled.features, steps: true } };
+  const drop = { type: 'request', offset_ms: -4000, method: 'GET', endpoint: '/api/items/123', status: 0, duration_ms: 40 };
+  const other = { type: 'request', offset_ms: -3000, method: 'GET', endpoint: '/api/items/456', status: 200, duration_ms: 90 };
+  const { app, calls } = setup(config, { users: [], titleReply: 'NONE' });
+  await app.handleReport(post({ ...longReport, evidence: withSteps(drop, other).steps }));
+  expect(titleRequest(calls).messages[1]!.content as string).toMatch(/Failed requests:\nGET \/api\/\S+ → no response$/);
+});

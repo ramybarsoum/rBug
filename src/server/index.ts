@@ -48,6 +48,7 @@ import {
   firstSentence,
   generatePhrase,
   isVagueTitle,
+  pickTitleFailures,
   SummaryCache,
   type TitleModel,
 } from './titles.js';
@@ -553,7 +554,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
       duplicateOf = body.duplicate_of;
     }
 
-    const url = typeof body.current_url === 'string' ? truncate(body.current_url, 500) : null;
+    // The full page address, query and fragment included, up to 2000 characters (host decides what it sends).
+    const url = typeof body.current_url === 'string' ? truncate(body.current_url, 2_000) : null;
     const route = routeOnly(url);
     // The router and its reason line see the page with ids (and unknown words) masked.
     const routerRoute = maskedRoute(route);
@@ -602,8 +604,11 @@ export function createBugApp(config: BugAppConfig): BugApp {
               screenshot: features.titleScreenshots && screenshots[0]
                 ? { base64: screenshots[0].base64, mime: screenshots[0].mime }
                 : null,
-              // Only failures: a request that succeeded must never become the symptom.
-              failures: summary?.failedRequests.map((r) => `${r.method} ${r.endpoint} → ${r.status || 'no response'}`),
+              // Only the app's own failures: a request that succeeded, a third-party call (sign-in,
+              // analytics) or a dropped request that later went through must never become the symptom.
+              failures: evidence
+                ? pickTitleFailures(evidence.events.flatMap((e) => (e.type === 'request' ? [e] : [])))
+                : undefined,
             }, budget)
           : null;
         if (phrase) title = `${labelled}${phrase}`;
