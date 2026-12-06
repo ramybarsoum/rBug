@@ -291,7 +291,8 @@ test('linearSync: completed, canceled and open states rewrite the status line an
   await open.app.handleLinearWebhook(webhook({ updatedFrom: { stateId: 's', completedAt: '2026-01-01T00:00:00Z' } }));
   expect(statusLine(open.calls)).toContain('*Status:*');
   expect([...open.store.reactions]).toEqual([]);
-  for (const run of [closed, fixed, open]) expect(posts(run.calls)).toEqual([]);
+  // A close posts one thread reply. Reopening posts nothing.
+  expect([closed, fixed, open].map((run) => posts(run.calls).length)).toEqual([1, 1, 0]);
 });
 
 test('linearSync: the canceled reaction is configurable and validated', async () => {
@@ -488,6 +489,58 @@ test.each([
   const { app, calls } = setup(titled, { users: [], titleReply: reply });
   await app.handleReport(post(longReport));
   expect(createdTitle(calls)).toBe(`[P2] ${longReport.what_happened}`);
+});
+
+type TitleRequest = { messages: Array<{ content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> }> };
+const titleRequest = (calls: ReturnType<typeof setup>['calls']) => openaiCalls(calls)[0]!.body as TitleRequest;
+const withSteps = (...events: unknown[]) => ({
+  steps: { version: 1, window_ms: 60_000, events: [{ type: 'navigation', offset_ms: -5000, route: '/concierge' }, ...events] },
+});
+const ok = { type: 'request', offset_ms: -3000, method: 'GET', endpoint: '/api/concierge/list', status: 200, duration_ms: 120 };
+const failed = { type: 'request', offset_ms: -2000, method: 'POST', endpoint: '/api/concierge/save', status: 500, duration_ms: 90 };
+
+test('titles: the model is told the priority order and that it may answer NONE', async () => {
+  const { app, calls } = setup(titled, { users: [], titleReply: 'unused title text here' });
+  await app.handleReport(post(longReport));
+  const system = titleRequest(calls).messages[0]!.content as string;
+  expect(system).toMatch(/1\. The reporter's words.*2\. Clear errors visible in the screenshot.*3\. Failed requests/s);
+  expect(system).toMatch(/Never add a symptom that no source states/);
+  expect(system).toMatch(/return exactly NONE/);
+});
+
+test.each(['NONE', '"None."', 'none'])('titles: a %s answer keeps the reporter\'s first line', async (reply) => {
+  const thin = { ...report, what_happened: 'This is a test' };
+  const { app, calls } = setup(titled, { users: [], titleReply: reply });
+  await app.handleReport(post(thin));
+  expect(createdTitle(calls)).toBe('[P2] This is a test');
+});
+
+test('titles: only failed requests are sent, never successful ones', async () => {
+  const config = { ...titled, features: { ...titled.features, steps: true } };
+  const quiet = setup(config, { users: [], titleReply: 'NONE' });
+  await quiet.app.handleReport(post({ ...longReport, evidence: withSteps(ok).steps }));
+  expect(JSON.stringify(titleRequest(quiet.calls))).not.toContain('/api/concierge/list');
+  expect(titleRequest(quiet.calls).messages[1]!.content as string).not.toContain('Failed requests');
+
+  const loud = setup(config, { users: [], titleReply: 'NONE' });
+  await loud.app.handleReport(post({ ...longReport, evidence: withSteps(ok, failed).steps }));
+  const user = titleRequest(loud.calls).messages[1]!.content as string;
+  // Endpoints arrive masked by the evidence parser, as everywhere else.
+  expect(user).toMatch(/Failed requests:\nPOST \/api\/concierge\/\S+ → 500$/);
+  expect(user).not.toContain('/api/concierge/list');
+});
+
+test('titles: the screenshot is sent only when generatedTitles.screenshots is on', async () => {
+  const off = setup(titled, { users: [], titleReply: 'unused title text here' });
+  await off.app.handleReport(post({ ...longReport, screenshots: [screenshot] }));
+  expect(JSON.stringify(titleRequest(off.calls))).not.toContain('image_url');
+
+  const on = setup({ ...titled, features: { generatedTitles: { screenshots: true } } }, { users: [], titleReply: 'Save button shows an error' });
+  await on.app.handleReport(post({ ...longReport, what_happened: 'Check the report in the attached screenshot', screenshots: [screenshot] }));
+  const parts = titleRequest(on.calls).messages[1]!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+  expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Check the report in the attached screenshot') });
+  expect(parts[1]!.image_url!.url).toBe(`data:image/png;base64,${screenshot.base64}`);
+  expect(createdTitle(on.calls)).toBe('[P2] Concierge requests: Save button shows an error');
 });
 
 test('titles: a provider failure never blocks the report', async () => {

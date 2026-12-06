@@ -139,6 +139,7 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
       case slackUpload:
         return new Response(null, { status: 200 });
       case slackApi + '/chat.postMessage':
+        if (options.slackErrors?.['chat.postMessage']) return Response.json({ ok: false, error: options.slackErrors['chat.postMessage'] });
         return options.rejectDestinations
           ? Response.json({ ok: false, error: 'channel_not_found' })
           : Response.json({ ok: true, ts: threadTs });

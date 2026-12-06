@@ -54,6 +54,7 @@ import {
 import {
   addReaction,
   getMessage,
+  isSlackUserId,
   lookupUserByEmail,
   postReport,
   postThreadReply,
@@ -587,7 +588,8 @@ export function createBugApp(config: BugAppConfig): BugApp {
       if (uploaded.failed) errors.push('Linear screenshot upload failed');
       const owner = await decideOwner(request, routerRoute, summary, body.what_happened);
 
-      // A clear title from the description and a short evidence summary (never the screenshot).
+      // A clear title from, in order: what the reporter wrote, clear errors in the screenshot (when the host
+      // allows it), failed requests.
       // Any failure keeps today's title, and nothing here can block the report.
       const label = owner?.routing.componentName ?? (areas.length && area ? area : null);
       const labelled = `[${body.tier}] ${label ? `${label}: ` : ''}`;
@@ -596,8 +598,12 @@ export function createBugApp(config: BugAppConfig): BugApp {
         const budget = 90 - labelled.length;
         const phrase = budget >= 20
           ? await generatePhrase(titleModel, 'title', {
-              description: [body.what_happened, expected].filter(Boolean).join('\n'),
-              evidence: steps,
+              description: [body.what_happened, expected ? `Expected: ${expected}` : null].filter(Boolean).join('\n'),
+              screenshot: features.titleScreenshots && screenshots[0]
+                ? { base64: screenshots[0].base64, mime: screenshots[0].mime }
+                : null,
+              // Only failures: a request that succeeded must never become the symptom.
+              failures: summary?.failedRequests.map((r) => `${r.method} ${r.endpoint} → ${r.status || 'no response'}`),
             }, budget)
           : null;
         if (phrase) title = `${labelled}${phrase}`;
@@ -1057,6 +1063,25 @@ export function createBugApp(config: BugAppConfig): BugApp {
     };
   }
 
+  /** The thread reply posted once when an issue is completed or canceled. */
+  function closeReply(
+    issue: LinearIssue,
+    reporterSlackId: string | null,
+    actor: string | null,
+  ): { mrkdwn: string; plain: string } {
+    const fixed = issue.state.type === 'completed';
+    const label = fixed ? 'Fixed' : 'Closed';
+    const link = `<${issue.url}|${slackEscape(issue.identifier)}>`;
+    const by = actor ? ` by ${slackEscape(actor)}` : '';
+    const plainBy = actor ? ` by ${actor}` : '';
+    const reporter = reporterSlackId && isSlackUserId(reporterSlackId) ? `<@${reporterSlackId}> ` : '';
+    const ask = fixed ? 'Please check it on your side and reply here if it still happens.' : 'Reply here if it still happens.';
+    return {
+      mrkdwn: `${reporter}*${label}:* ${link} is *${slackEscape(issue.state.name)}*${by}. ${ask}`,
+      plain: `${label}: ${issue.identifier} is ${issue.state.name}${plainBy}. ${ask}`,
+    };
+  }
+
   async function handleLinearWebhook(request: Request): Promise<Response> {
     const secret = config.linear?.webhookSecret;
     if (!features.linearSync || !secret || !linear || !slack) {
@@ -1076,6 +1101,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       webhookTimestamp?: number | string;
       data?: { id?: string };
       updatedFrom?: { stateId?: string; assigneeId?: string | null };
+      actor?: { type?: string; name?: string };
     };
     try {
       payload = JSON.parse(raw);
@@ -1157,12 +1183,30 @@ export function createBugApp(config: BugAppConfig): BugApp {
 
       const type = issue.state.type;
       const want = type === 'completed' ? DONE_REACTION : type === 'canceled' ? features.canceledReaction : null;
+      let closedNow = false;
       for (const name of [DONE_REACTION, features.canceledReaction]) {
         const result = name === want
           ? await addReaction(slack, channelId, ts, name)
           : await removeReaction(slack, channelId, ts, name);
         if (!result.ok) {
           log.error('slack_status_failed', { step: name === want ? 'react' : 'unreact', code: result.error });
+          return release(json({ error: 'Slack update failed' }, 502));
+        }
+        if (name === want && (result.value as { added?: boolean } | undefined)?.added) closedNow = true;
+      }
+
+      // One thread reply per close. rBug's own close reaction marks it: only the delivery that added the
+      // reaction posts, so retries and concurrent deliveries stay silent, and a reopen (which removes the
+      // reaction) followed by a new close posts again. A failed post removes the reaction, so Linear's
+      // retry adds it back and posts.
+      if (closedNow && want) {
+        const actor = payload.actor?.type === 'user' && typeof payload.actor.name === 'string'
+          ? truncate(payload.actor.name.trim(), 80) || null
+          : null;
+        const reply = closeReply(issue, thread.reporterSlackId ?? null, actor);
+        if (!(await postThreadReply(slack, channelId, ts, reply.plain, reply.mrkdwn))) {
+          log.error('slack_status_failed', { step: 'reply' });
+          await removeReaction(slack, channelId, ts, want);
           return release(json({ error: 'Slack update failed' }, 502));
         }
       }

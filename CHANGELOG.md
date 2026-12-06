@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+
+- Generated titles use their sources in a fixed priority order: what the reporter wrote, then clear errors visible in the screenshot, then failed requests. Requests that succeeded are no longer sent, so a report like "This is a test" can't come back titled as a failure. When no source names a problem, the model answers NONE and the reporter's first line stays the title.
+- `features.generatedTitles` can be `{ screenshots: true }` to send the first attached screenshot (the edited image) with the title request. Off by default. With it, a report that only says "Check the report in the attached screenshot" gets a title from the error on screen.
+- Status sync posts one thread reply when an issue is completed or canceled ("Fixed" or "Closed", the state, who closed it, the Linear link), mentioning the reporter. rBug's own close reaction marks it as posted, so retries and concurrent deliveries post nothing more, and reopening then closing again posts a new reply. A failed post takes the reaction back and answers 502 so Linear retries. This replaces 0.5.4's "no thread replies" for closes only; other changes still only edit the status line. No new Slack scopes.
+
 ## 0.5.4
 
 Breaking for hosts that run without a signing secret, and for the Slack app's scopes.

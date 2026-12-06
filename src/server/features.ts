@@ -14,6 +14,8 @@ export interface ResolvedFeatures {
   generatedTitles: boolean;
   /** Per-report gate for generated titles. Absent means always. */
   titleWhen?: NonNullable<Exclude<FeaturesConfig['generatedTitles'], boolean>>['when'];
+  /** Send the report's first screenshot with the title request. */
+  titleScreenshots: boolean;
 }
 
 /** What GET /config tells the widget. Only what is on is usable. */
@@ -91,6 +93,7 @@ export function resolveFeatures(config: BugAppConfig): ResolvedFeatures {
     legacyThread: typeof f.linearSync === 'object' ? f.linearSync.legacyThread : undefined,
     canceledReaction,
     titleWhen: typeof f.generatedTitles === 'object' ? f.generatedTitles.when : undefined,
+    titleScreenshots: typeof f.generatedTitles === 'object' && f.generatedTitles.screenshots === true,
   };
 }
 
