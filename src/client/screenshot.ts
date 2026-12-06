@@ -15,36 +15,6 @@ export function onScreen(box: Box, width: number, height: number): boolean {
   return box.bottom > 0 && box.right > 0 && box.top < height && box.left < width;
 }
 
-/**
- * The capture filter that skips content far from the screen: a node is left out only when its
- * parent has a real box that ends more than one viewport away from the screen. The parent itself
- * stays (as an empty box with its computed size), so on-screen layout does not move. A parent with
- * no box (`display: contents`) never prunes, and the one-viewport margin keeps an overflowing or
- * positioned child that still reaches the screen. Rects are read once each.
- */
-export function farFromScreen(
-  rectOf: (el: Element) => Box,
-  width: number,
-  height: number,
-): (node: Node) => boolean {
-  const seen = new WeakMap<Element, boolean>();
-  const far = (el: Element) => {
-    let v = seen.get(el);
-    if (v === undefined) {
-      const r = rectOf(el);
-      const empty = r.bottom - r.top === 0 && r.right - r.left === 0;
-      v = !empty && (r.top > 2 * height || r.bottom < -height || r.left > 2 * width || r.right < -width);
-      seen.set(el, v);
-    }
-    return v;
-  };
-  return (node) => {
-    const parent = node.parentElement;
-    if (!parent || parent.tagName === 'HTML' || parent.tagName === 'BODY') return true;
-    return !far(parent);
-  };
-}
-
 /** The attribute that tells the copy how far an inner area was scrolled ("top,left"). */
 export const SCROLL_MARK = 'data-rbug-scroll';
 
@@ -93,7 +63,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 
 /**
  * Captures exactly what is on screen: the viewport at the current scroll position, including inner
- * scroll areas, skipping content far off screen. The live page is not moved: scrolled areas only
+ * scroll areas. The live page is not moved: scrolled areas only
  * get a temporary data attribute, removed afterwards. Overlays marked `data-rbug-overlay` and
  * password fields are left out.
  */
@@ -111,22 +81,25 @@ export async function captureScreenshot(): Promise<File> {
         el.setAttribute(SCROLL_MARK, `${el.scrollTop},${el.scrollLeft}`);
       }
     }
-    const keep = farFromScreen((el) => el.getBoundingClientRect(), innerWidth, innerHeight);
     const svgUrl = await toSvg(root, {
       width: innerWidth,
       height: innerHeight,
       skipFonts: true,
       style: { width, height, transform: `translate(${-scrollX}px, ${-scrollY}px)` },
       filter: (node) =>
-        !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]'))
-        && keep(node),
+        // No off-screen pruning: a fixed or overflowing child of a distant parent can still be on
+        // screen, and a screenshot that misses it is worse than a slower one.
+        !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
     });
     let url = svgUrl;
     if (marked.length) {
       const prefix = 'data:image/svg+xml;charset=utf-8,';
       const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
-      shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
-      url = prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc));
+      // Text the XML parser refuses gives a parsererror document: keep the unshifted copy then.
+      if (!doc.querySelector('parsererror')) {
+        shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
+        url = prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc));
+      }
     }
     const img = await loadImage(url);
     const ratio = Math.min(1, MAX_SIDE / Math.max(innerWidth, innerHeight));

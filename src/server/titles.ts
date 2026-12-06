@@ -165,14 +165,16 @@ export interface TitleRequest { method: string; endpoint: string; status: number
 /**
  * The failures a title may use, from every request in time order: requests to the app itself (a
  * path, not another host), and not a "no response" that a later request with the same method and
- * path answered. An earlier success never hides a later failure.
+ * path answered (never on a masked path such as /api/items/:id, which can stand for different
+ * records). An earlier success never hides a later failure.
  */
 export function pickTitleFailures(requests: TitleRequest[]): string[] {
   const out: string[] = [];
   requests.forEach((r, i) => {
     const failed = r.status === 0 || r.status >= 400;
     if (!failed || !r.endpoint.startsWith('/')) return;
-    const recovered = r.status === 0 && requests.slice(i + 1).some(
+    // A masked path (":id") can stand for different records, so a later success there proves nothing.
+    const recovered = r.status === 0 && !r.endpoint.includes(':') && requests.slice(i + 1).some(
       (later) => later.method === r.method && later.endpoint === r.endpoint && later.status > 0 && later.status < 400,
     );
     if (!recovered) out.push(`${r.method} ${r.endpoint} → ${r.status || 'no response'}`);
