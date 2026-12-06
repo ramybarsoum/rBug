@@ -81,7 +81,9 @@ export async function postReport(
   if (r.reporterEmail && r.reporterEmail !== r.reporterName) {
     meta.push(`*Email:* ${slackEscape(r.reporterEmail)}`);
   }
-  if (r.url) meta.push(`*URL:* <${r.url}|${slackEscape(r.url)}>`);
+  // The link carries the whole address; the label is cut, so a long address can't push the section
+  // over Slack's 3000-character limit.
+  if (r.url) meta.push(`*URL:* <${r.url}|${slackEscape(r.url.length > 80 ? `${r.url.slice(0, 79)}…` : r.url)}>`);
   if (r.route) meta.push(`*Route:* ${slackEscape(r.route)}`);
   meta.push(
     r.issue

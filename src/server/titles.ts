@@ -58,8 +58,34 @@ const TITLE_SOURCES = `Use these sources in this priority order:
 1. The reporter's words. When they name a problem, the title says that problem, even if a source below shows something else.
 2. Clear errors visible in the screenshot: error messages, error codes, failed-action text. Use them only when the reporter's words don't name a specific problem, for example when they point to the screenshot. Take only the software error from the screenshot, never anything else on screen (no names, dates, record details or other data in the page). If the error text itself contains a name or other personal detail, describe the kind of error without it.
 3. Failed requests. Use them only when neither source above names a problem.
-Never add a symptom that no source states. A normal screen, a loading state or a request that succeeded is not a problem.
+Never add a symptom that no source states. A normal screen, a loading state or a request that succeeded is not a problem. A blank, mostly white, cut-off or unreadable screenshot shows nothing: do not use it.
 If no source names a problem, return exactly NONE.`;
+
+/**
+ * With a screenshot attached, the model answers in JSON and must copy the error text it read from
+ * the screenshot. A screenshot-based title without that text is dropped, so a blank or unclear
+ * image can never be turned into an invented symptom. The copied text is only checked, never kept.
+ */
+const SHOT_ANSWER = `Answer only with JSON: {"source": "words" | "screenshot" | "failures" | "none", "visible_error": "the exact error text you read in the screenshot, or empty", "title": "the title, or empty"}.
+Set source to "screenshot" only when you copied a real error message from the screenshot into visible_error.`;
+
+/** Reads the JSON answer: the title, or null when it is unsupported. */
+export function titleFromShotAnswer(raw: string): string | null {
+  let answer: { source?: unknown; visible_error?: unknown; title?: unknown };
+  try {
+    answer = JSON.parse(raw) as typeof answer;
+  } catch {
+    return null;
+  }
+  const title = typeof answer.title === 'string' ? answer.title.trim() : '';
+  if (!title || answer.source === 'none' || NONE.test(title)) return null;
+  if (!['words', 'screenshot', 'failures'].includes(answer.source as string)) return null;
+  if (answer.source === 'screenshot') {
+    const seen = typeof answer.visible_error === 'string' ? answer.visible_error.trim() : '';
+    if (seen.length < 4) return null;
+  }
+  return title;
+}
 
 /** The model's way of saying no source names a problem. */
 const NONE = /^none$/i;
@@ -93,10 +119,11 @@ export async function generatePhrase(
       signal: AbortSignal.timeout(shot ? IMAGE_TIMEOUT_MS : TIMEOUT_MS),
       body: JSON.stringify({
         model: model.model,
-        max_completion_tokens: 60,
+        max_completion_tokens: shot ? 200 : 60,
         temperature: 0,
+        ...(shot ? { response_format: { type: 'json_object' } } : {}),
         messages: [
-          { role: 'system', content: `${task}\n${RULES}` },
+          { role: 'system', content: `${task}\n${RULES}${shot ? `\n${SHOT_ANSWER}` : ''}` },
           { role: 'user', content },
         ],
       }),
@@ -104,6 +131,10 @@ export async function generatePhrase(
     if (!res.ok) return null;
     const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const raw = body.choices?.[0]?.message?.content?.trim() ?? '';
+    if (shot) {
+      const fromShot = titleFromShotAnswer(raw);
+      return fromShot === null ? null : safePhrase(fromShot, max);
+    }
     if (NONE.test(raw.replace(/^["'`]+|["'`.]+$/g, ''))) return null;
     return safePhrase(raw, max);
   } catch {

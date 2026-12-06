@@ -47,32 +47,85 @@ export function shiftMarkedAreas(areas: ArrayLike<MarkedArea>): void {
 let captureLib: Promise<typeof import('html-to-image')> | null = null;
 /** Loads the capture code ahead of time (call it when the page is idle) so the flag opens faster. */
 export function preloadCapture(): Promise<unknown> {
-  captureLib ??= import('html-to-image');
+  // A failed load is not kept: the next call (or the capture itself) tries again.
+  captureLib ??= import('html-to-image').catch((err: unknown) => {
+    captureLib = null;
+    throw err;
+  });
   return captureLib;
 }
 
+/** True when every pixel is (nearly) the same colour: a blank render, not a picture of the page. */
+export function isUniform(rgba: ArrayLike<number>, tolerance = 6): boolean {
+  if (rgba.length < 8) return true;
+  const [r, g, b, a] = [rgba[0]!, rgba[1]!, rgba[2]!, rgba[3]!];
+  for (let i = 4; i < rgba.length; i += 4) {
+    if (Math.abs(rgba[i]! - r) > tolerance || Math.abs(rgba[i + 1]! - g) > tolerance
+      || Math.abs(rgba[i + 2]! - b) > tolerance || Math.abs(rgba[i + 3]! - a) > tolerance) return false;
+  }
+  return true;
+}
+
+/** WebKit paints an SVG with HTML inside only after the image is decoded and a frame has passed. */
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
-    img.onload = () => resolve(img);
+    img.onload = () => {
+      img.decode().catch(() => undefined).then(() => requestAnimationFrame(() => resolve(img)));
+    };
     img.onerror = reject;
     img.src = src;
   });
 }
 
+const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+/** Draws the image, twice on purpose (WebKit can paint the first draw of an SVG blank). */
+async function drawn(img: HTMLImageElement, width: number, height: number): Promise<HTMLCanvasElement | null> {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) return null;
+  context.drawImage(img, 0, 0, width, height);
+  await frame();
+  context.clearRect(0, 0, width, height);
+  context.drawImage(img, 0, 0, width, height);
+  const probe = document.createElement('canvas');
+  probe.width = 24;
+  probe.height = 24;
+  const small = probe.getContext('2d');
+  small?.drawImage(canvas, 0, 0, 24, 24);
+  return small && isUniform(small.getImageData(0, 0, 24, 24).data) ? null : canvas;
+}
+
 /**
  * Captures exactly what is on screen: the viewport at the current scroll position, including inner
- * scroll areas. The live page is not moved: scrolled areas only
- * get a temporary data attribute, removed afterwards. Overlays marked `data-rbug-overlay` and
- * password fields are left out.
+ * scroll areas. The live page is not moved: scrolled areas only get a temporary data attribute,
+ * removed afterwards. With no scrolled area it is the plain capture rbug has always used; with one,
+ * the shifted copy is used only when it renders, else the plain capture. Overlays marked
+ * `data-rbug-overlay` and password fields are left out.
  */
 export async function captureScreenshot(): Promise<File> {
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  const { toSvg } = await preloadCapture() as typeof import('html-to-image');
+  await frame();
+  const { toBlob, toSvg } = await preloadCapture() as typeof import('html-to-image');
   const root = document.documentElement;
   const { innerWidth, innerHeight, scrollX, scrollY } = window;
   const { width, height } = getComputedStyle(root);
+  const ratio = Math.min(1, MAX_SIDE / Math.max(innerWidth, innerHeight));
+  const options = {
+    width: innerWidth,
+    height: innerHeight,
+    skipFonts: true,
+    style: { width, height, transform: `translate(${-scrollX}px, ${-scrollY}px)` },
+    filter: (node: HTMLElement) =>
+      // No off-screen pruning: a fixed or overflowing child of a distant parent can still be on
+      // screen, and a screenshot that misses it is worse than a slower one.
+      !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
+  };
+  const plain = async () => pngFile(await toBlob(root, { ...options, pixelRatio: ratio }), 'bug-screenshot.png');
+
   const marked: HTMLElement[] = [];
   try {
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
@@ -81,34 +134,16 @@ export async function captureScreenshot(): Promise<File> {
         el.setAttribute(SCROLL_MARK, `${el.scrollTop},${el.scrollLeft}`);
       }
     }
-    const svgUrl = await toSvg(root, {
-      width: innerWidth,
-      height: innerHeight,
-      skipFonts: true,
-      style: { width, height, transform: `translate(${-scrollX}px, ${-scrollY}px)` },
-      filter: (node) =>
-        // No off-screen pruning: a fixed or overflowing child of a distant parent can still be on
-        // screen, and a screenshot that misses it is worse than a slower one.
-        !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
-    });
-    let url = svgUrl;
-    if (marked.length) {
-      const prefix = 'data:image/svg+xml;charset=utf-8,';
-      const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
-      // Text the XML parser refuses gives a parsererror document: keep the unshifted copy then.
-      if (!doc.querySelector('parsererror')) {
-        shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
-        url = prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc));
-      }
-    }
-    const img = await loadImage(url);
-    const ratio = Math.min(1, MAX_SIDE / Math.max(innerWidth, innerHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(innerWidth * ratio);
-    canvas.height = Math.round(innerHeight * ratio);
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Could not create screenshot.');
-    context.drawImage(img, 0, 0, canvas.width, canvas.height);
+    if (!marked.length) return await plain();
+    const svgUrl = await toSvg(root, options);
+    const prefix = 'data:image/svg+xml;charset=utf-8,';
+    const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
+    // Text the XML parser refuses gives a parsererror document: use the plain capture then.
+    if (doc.querySelector('parsererror')) return await plain();
+    shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
+    const img = await loadImage(prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc)));
+    const canvas = await drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
+    if (!canvas) return await plain();
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
     return pngFile(blob, 'bug-screenshot.png');
   } finally {
