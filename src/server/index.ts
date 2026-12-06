@@ -1083,7 +1083,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
     const ask = fixed ? 'Please check it on your side and reply here if it still happens.' : 'Reply here if it still happens.';
     return {
       mrkdwn: `${reporter}*${label}:* ${link} is *${plainName(issue.state.name) ?? 'closed'}*${by}. ${ask}`,
-      plain: `${label}: ${issue.identifier} is ${issue.state.name}${plainBy}. ${ask}`,
+      plain: `${label}: ${issue.identifier} is ${plainName(issue.state.name) ?? 'closed'}${plainBy}. ${ask}`,
     };
   }
 
@@ -1104,7 +1104,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
       action?: string;
       type?: string;
       webhookTimestamp?: number | string;
-      data?: { id?: string };
+      data?: { id?: string; state?: { type?: string } };
       updatedFrom?: { stateId?: string; assigneeId?: string | null };
       actor?: { type?: string; name?: string };
     };
@@ -1213,7 +1213,10 @@ export function createBugApp(config: BugAppConfig): BugApp {
         // Linear's retry adds it again and posts. Replies go only to a thread named in the signed block,
         // never to one a host parser read from an editable description.
         if (result.value.added && hookMeta?.thread) {
+          // Credit the closer only when this event is the close now in Linear. A late delivery of an older
+          // change still posts the reply, without a name it may have wrong.
           const actor = payload.actor?.type === 'user' && typeof payload.actor.name === 'string'
+            && payload.data?.state?.type === issue.state.type
             ? plainName(payload.actor.name)
             : null;
           const reply = closeReply(issue, hookMeta.thread.reporterSlackId ?? null, actor);
@@ -1225,7 +1228,9 @@ export function createBugApp(config: BugAppConfig): BugApp {
           }
           if (!posted) {
             log.error('slack_status_failed', { step: 'reply' });
-            await removeReaction(slack, channelId, ts, want).catch(() => undefined);
+            const undone = await removeReaction(slack, channelId, ts, want).catch(() => null);
+            // Without the rollback the retry sees the reaction and stays silent: say so, by code only.
+            if (!undone?.ok) log.error('slack_close_reply_lost', { issue: issue.identifier });
             return release(json({ error: 'Slack update failed' }, 502));
           }
         }

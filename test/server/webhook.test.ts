@@ -176,7 +176,7 @@ const replies = (calls: ReturnType<typeof setup>['calls']) =>
 
 test('a completed issue gets one thread reply that names the state, who closed it and mentions the reporter', async () => {
   const { app, calls } = setup({}, { description, state: { name: 'Done', type: 'completed' } });
-  const response = await app.handleLinearWebhook(webhook({ actor: { type: 'user', name: 'Dev Example' } }));
+  const response = await app.handleLinearWebhook(webhook({ data: { id: issue.id, state: { type: 'completed' } }, actor: { type: 'user', name: 'Dev Example' } }));
   expect(response.status).toBe(200);
   const [reply] = replies(calls);
   expect(reply).toMatchObject({ channel: channelId, thread_ts: threadTs });
@@ -238,7 +238,7 @@ test('an assignee change on a just-closed issue claims nothing, so the close eve
   expect(replies(assigned.calls)).toEqual([]);
   expect([...store.reactions]).toEqual([]);
   const closed = setup({}, options);
-  await closed.app.handleLinearWebhook(webhook({ webhookTimestamp: Date.now() + 1, actor: { type: 'user', name: 'Closer' } }));
+  await closed.app.handleLinearWebhook(webhook({ webhookTimestamp: Date.now() + 1, data: { id: issue.id, state: { type: 'completed' } }, actor: { type: 'user', name: 'Closer' } }));
   expect(replies(closed.calls).map((r) => r.text)).toEqual([expect.stringContaining('by Closer')]);
 });
 
@@ -268,8 +268,15 @@ test('completed then canceled posts Fixed, then Closed', async () => {
 
 test('the closer\'s name is plain text in Slack', async () => {
   const { app, calls } = setup({}, { description, state: { name: 'Done', type: 'completed' } });
-  await app.handleLinearWebhook(webhook({ actor: { type: 'user', name: '*Dev*\n<!channel> `x`' } }));
+  await app.handleLinearWebhook(webhook({ data: { id: issue.id, state: { type: 'completed' } }, actor: { type: 'user', name: '*Dev*\n<!channel> `x`' } }));
   const [reply] = replies(calls);
   expect(reply!.blocks[0]!.text.text).toContain('by Dev !channel x.');
   expect(reply!.blocks[0]!.text.text).not.toMatch(/<!channel>|\n/);
+});
+
+test('a late delivery of an older change posts the reply without crediting its actor', async () => {
+  // Linear now says Canceled; this event was the earlier completion.
+  const { app, calls } = setup({}, { description, state: { name: 'Canceled', type: 'canceled' } });
+  await app.handleLinearWebhook(webhook({ data: { id: issue.id, state: { type: 'completed' } }, actor: { type: 'user', name: 'Old Closer' } }));
+  expect(replies(calls).map((r) => r.text)).toEqual(['Closed: BUG-1 is Canceled. Reply here if it still happens.']);
 });

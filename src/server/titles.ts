@@ -54,7 +54,7 @@ export interface PhraseInput {
 
 const TITLE_SOURCES = `Use these sources in this priority order:
 1. The reporter's words. When they name a problem, the title says that problem, even if a source below shows something else.
-2. Clear errors visible in the screenshot: error messages, error codes, failed-action text. Use them only when the reporter's words don't name a specific problem, for example when they point to the screenshot. Take only the software error from the screenshot, never anything else on screen (no names, dates, record details or other data in the page).
+2. Clear errors visible in the screenshot: error messages, error codes, failed-action text. Use them only when the reporter's words don't name a specific problem, for example when they point to the screenshot. Take only the software error from the screenshot, never anything else on screen (no names, dates, record details or other data in the page). If the error text itself contains a name or other personal detail, describe the kind of error without it.
 3. Failed requests. Use them only when neither source above names a problem.
 Never add a symptom that no source states. A normal screen, a loading state or a request that succeeded is not a problem.
 If no source names a problem, return exactly NONE.`;
