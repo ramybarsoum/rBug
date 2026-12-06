@@ -7,22 +7,124 @@ function pngFile(blob: Blob | null, filename: string): File {
   return new File([blob], filename, { type: 'image/png' });
 }
 
+/** A box in viewport coordinates, as `getBoundingClientRect` returns it. */
+export interface Box { top: number; left: number; bottom: number; right: number }
+
+/** True when the box overlaps the viewport at all. */
+export function onScreen(box: Box, width: number, height: number): boolean {
+  return box.bottom > 0 && box.right > 0 && box.top < height && box.left < width;
+}
+
+/**
+ * The capture filter: a node is left out when its parent is entirely off screen. The parent itself
+ * stays as an empty box (its computed width and height are copied), so the layout of what is on
+ * screen does not move, and the clone skips everything nobody can see. Rects are read once each.
+ */
+export function visibleOnly(
+  rectOf: (el: Element) => Box,
+  width: number,
+  height: number,
+): (node: Node) => boolean {
+  const seen = new WeakMap<Element, boolean>();
+  const visible = (el: Element) => {
+    let v = seen.get(el);
+    if (v === undefined) {
+      v = onScreen(rectOf(el), width, height);
+      seen.set(el, v);
+    }
+    return v;
+  };
+  return (node) => {
+    const parent = node.parentElement;
+    if (!parent || parent.tagName === 'HTML' || parent.tagName === 'BODY') return true;
+    return visible(parent);
+  };
+}
+
+/** What the scroll pinning needs from an element, so it can be tested without a browser. */
+export interface Scrollable {
+  scrollTop: number;
+  scrollLeft: number;
+  children: ArrayLike<{ style: { transform: string } }>;
+}
+
+/**
+ * A clone of the page starts every inner scroll area at the top, so an error scrolled into view
+ * inside a panel would be missing from the screenshot. Before the capture, each scrolled area is
+ * set back to 0 and its children are shifted by the same amount: the page looks the same, and the
+ * clone now shows what is on screen. Sticky children are left where they are (at scroll 0 they sit
+ * at their natural place). Returns the undo, which the caller runs once the capture is done.
+ */
+export function pinScroll(areas: Scrollable[], isSticky: (child: unknown) => boolean = () => false): () => void {
+  const undo: Array<() => void> = [];
+  for (const area of areas) {
+    const top = area.scrollTop;
+    const left = area.scrollLeft;
+    if (!top && !left) continue;
+    const shifted: Array<[{ style: { transform: string } }, string]> = [];
+    for (const child of Array.from(area.children)) {
+      if (isSticky(child)) continue;
+      shifted.push([child, child.style.transform]);
+      child.style.transform = `translate(${-left}px, ${-top}px)${child.style.transform ? ` ${child.style.transform}` : ''}`;
+    }
+    area.scrollTop = 0;
+    area.scrollLeft = 0;
+    undo.push(() => {
+      for (const [child, transform] of shifted) child.style.transform = transform;
+      area.scrollTop = top;
+      area.scrollLeft = left;
+    });
+  }
+  return () => {
+    for (const step of undo.reverse()) step();
+  };
+}
+
+let captureLib: Promise<typeof import('html-to-image')> | null = null;
+/** Loads the capture code ahead of time (call it when the page is idle) so the flag opens faster. */
+export function preloadCapture(): Promise<unknown> {
+  captureLib ??= import('html-to-image');
+  return captureLib;
+}
+
+/**
+ * Captures exactly what is on screen: the viewport at the current scroll position, including inner
+ * scroll areas, without off-screen content. Overlays marked `data-rbug-overlay` and password
+ * fields are left out.
+ */
 export async function captureScreenshot(): Promise<File> {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  const { toBlob } = await import('html-to-image');
+  const { toBlob } = await preloadCapture() as typeof import('html-to-image');
   const root = document.documentElement;
   const { innerWidth, innerHeight, scrollX, scrollY } = window;
   const { width, height } = getComputedStyle(root);
-  const blob = await toBlob(root, {
-    width: innerWidth,
-    height: innerHeight,
-    pixelRatio: Math.min(1, MAX_SIDE / Math.max(innerWidth, innerHeight)),
-    skipFonts: true,
-    style: { width, height, transform: `translate(${-scrollX}px, ${-scrollY}px)` },
-    filter: (node) =>
-      !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
-  });
-  return pngFile(blob, 'bug-screenshot.png');
+  const areas: Scrollable[] = Array.from(document.querySelectorAll<HTMLElement>('body *'))
+    .filter((el) => el.scrollTop > 0 || el.scrollLeft > 0)
+    .map((el) => ({
+      get scrollTop() { return el.scrollTop; },
+      set scrollTop(v: number) { el.scrollTop = v; },
+      get scrollLeft() { return el.scrollLeft; },
+      set scrollLeft(v: number) { el.scrollLeft = v; },
+      // Only element children with a style can be shifted (SVG and HTML both have one).
+      children: Array.from(el.children).filter((c): c is HTMLElement | SVGElement => 'style' in c),
+    }));
+  const unpin = pinScroll(areas, (child) => child instanceof Element && getComputedStyle(child).position === 'sticky');
+  try {
+    const keep = visibleOnly((el) => el.getBoundingClientRect(), innerWidth, innerHeight);
+    const blob = await toBlob(root, {
+      width: innerWidth,
+      height: innerHeight,
+      pixelRatio: Math.min(1, MAX_SIDE / Math.max(innerWidth, innerHeight)),
+      skipFonts: true,
+      style: { width, height, transform: `translate(${-scrollX}px, ${-scrollY}px)` },
+      filter: (node) =>
+        !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]'))
+        && keep(node),
+    });
+    return pngFile(blob, 'bug-screenshot.png');
+  } finally {
+    unpin();
+  }
 }
 
 export async function normalizeImage(file: File): Promise<File> {

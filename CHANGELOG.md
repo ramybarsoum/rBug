@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.6
+
+- `captureScreenshot()` captures exactly what is on screen. Inner scroll areas keep their scroll position (they used to come out scrolled to the top, so an error near the bottom of a panel was missing), and content outside the viewport is skipped, which makes the capture faster on long pages. New `preloadCapture()` loads the capture code ahead of time.
+- Titles use only failures from the app itself: a failed request to another host (a sign-in provider, analytics) is never sent, nor a "no response" that a later request to the same path answered.
+- The title output filter also rejects bare host names (`example.com`), not only `http://` and `www.` links.
+- The report keeps `current_url` up to 2000 characters (was 500). The host decides what it sends.
+
 ## 0.5.5
 
 - Generated titles use their sources in a fixed priority order: what the reporter wrote, then clear errors visible in the screenshot, then failed requests. Requests that succeeded are no longer sent, so a report like "This is a test" can't come back titled as a failure. When no source names a problem, the model answers NONE and the reporter's first line stays the title.
