@@ -160,6 +160,7 @@ export function setup(config: Partial<BugAppConfig> = {}, options: ServiceOption
         store.reactions.add(body.name);
         return Response.json({ ok: true });
       case slackApi + '/reactions.remove':
+        if (options.slackErrors?.['reactions.remove']) return Response.json({ ok: false, error: options.slackErrors['reactions.remove'] });
         if (!store.reactions.has(body.name)) return Response.json({ ok: false, error: 'no_reaction' });
         store.reactions.delete(body.name);
         return Response.json({ ok: true });

@@ -229,3 +229,47 @@ test('a failed reply is a 502 and takes the close reaction back, so the retry po
   expect(replies(retry.calls)).toHaveLength(1);
   expect([...store.reactions]).toEqual(['white_check_mark']);
 });
+
+test('an assignee change on a just-closed issue claims nothing, so the close event still posts', async () => {
+  const store = slackStore();
+  const options = { description, state: { name: 'Done', type: 'completed' }, slack: store };
+  const assigned = setup({}, options);
+  await assigned.app.handleLinearWebhook(webhook({ updatedFrom: { assigneeId: null }, actor: { type: 'user', name: 'Assigner' } }));
+  expect(replies(assigned.calls)).toEqual([]);
+  expect([...store.reactions]).toEqual([]);
+  const closed = setup({}, options);
+  await closed.app.handleLinearWebhook(webhook({ webhookTimestamp: Date.now() + 1, actor: { type: 'user', name: 'Closer' } }));
+  expect(replies(closed.calls).map((r) => r.text)).toEqual([expect.stringContaining('by Closer')]);
+});
+
+test('a failure removing a stale reaction happens before the close reaction, so the retry still posts', async () => {
+  const store = slackStore();
+  store.reactions.add('no_entry_sign');
+  const options = { description, state: { name: 'Done', type: 'completed' }, slack: store };
+  const failing = setup({}, { ...options, slackErrors: { 'reactions.remove': 'internal_error' } });
+  expect((await failing.app.handleLinearWebhook(webhook())).status).toBe(502);
+  expect(store.reactions.has('white_check_mark')).toBe(false);
+  const retry = setup({}, options);
+  expect((await retry.app.handleLinearWebhook(webhook({ webhookTimestamp: Date.now() + 1 }))).status).toBe(200);
+  expect(replies(retry.calls)).toHaveLength(1);
+});
+
+test('completed then canceled posts Fixed, then Closed', async () => {
+  const store = slackStore();
+  const options = { description, state: { name: 'Done', type: 'completed' }, slack: store };
+  const fixed = setup({}, options);
+  await fixed.app.handleLinearWebhook(webhook());
+  options.state = { name: 'Duplicate', type: 'canceled' };
+  const canceled = setup({}, options);
+  await canceled.app.handleLinearWebhook(webhook({ webhookTimestamp: Date.now() + 1 }));
+  expect([...replies(fixed.calls), ...replies(canceled.calls)].map((r) => r.text.split(':')[0])).toEqual(['Fixed', 'Closed']);
+  expect([...store.reactions]).toEqual(['no_entry_sign']);
+});
+
+test('the closer\'s name is plain text in Slack', async () => {
+  const { app, calls } = setup({}, { description, state: { name: 'Done', type: 'completed' } });
+  await app.handleLinearWebhook(webhook({ actor: { type: 'user', name: '*Dev*\n<!channel> `x`' } }));
+  const [reply] = replies(calls);
+  expect(reply!.blocks[0]!.text.text).toContain('by Dev !channel x.');
+  expect(reply!.blocks[0]!.text.text).not.toMatch(/<!channel>|\n/);
+});

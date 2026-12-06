@@ -309,7 +309,8 @@ test('linearSync: an assignee change shows the current assignee with a Slack men
   const response = await app.handleLinearWebhook(webhook({ updatedFrom: { assigneeId: 'old-user' } }));
   expect(response.status).toBe(200);
   expect(calls.map((c) => c.operation ?? c.url.pathname)).toEqual([
-    'Issue', '/api/users.lookupByEmail', '/api/conversations.history', '/api/chat.update', '/api/reactions.remove', '/api/reactions.remove',
+    // An assignee change rewrites the status line only. Reactions follow state changes.
+    'Issue', '/api/users.lookupByEmail', '/api/conversations.history', '/api/chat.update',
   ]);
   expect(statusLine(calls)).toContain('Assignee: <@U123ABC>');
 });
@@ -1134,6 +1135,15 @@ test('legacy thread: an issue without a signed block still syncs to its thread',
   const response = await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }));
   expect(await response.json()).toEqual({ ok: true });
   expect(hookThread(calls)).toMatchObject({ channel: channelId, thread_ts: threadTs });
+});
+
+test('legacy thread: a close updates the status line and reaction but posts no thread reply', async () => {
+  // The thread came from an editable description, so it is trusted for status sync only.
+  const { app, calls, store } = setup(sync(), { description: legacyBlock(), state: { name: 'Done', type: 'completed' } });
+  expect((await app.handleLinearWebhook(webhookRequest({ updatedFrom: { stateId: 's' } }))).status).toBe(200);
+  expect(hookThread(calls)).toMatchObject({ channel: channelId, thread_ts: threadTs });
+  expect([...store.reactions]).toEqual(['white_check_mark']);
+  expect(calls.filter((c) => c.url.href === slackApi + '/chat.postMessage')).toEqual([]);
 });
 
 test('legacy thread: without the hook, or in another channel, or with a bad timestamp, nothing is posted', async () => {

@@ -1063,6 +1063,11 @@ export function createBugApp(config: BugAppConfig): BugApp {
     };
   }
 
+  /** A name as plain text in Slack: one line, no mrkdwn formatting characters, at most 80 characters. */
+  function plainName(name: string): string | null {
+    return truncate(name.replace(/[\r\n\t]+/g, ' ').replace(/[*_~`|<>&]/g, '').replace(/\s+/g, ' ').trim(), 80) || null;
+  }
+
   /** The thread reply posted once when an issue is completed or canceled. */
   function closeReply(
     issue: LinearIssue,
@@ -1072,12 +1077,12 @@ export function createBugApp(config: BugAppConfig): BugApp {
     const fixed = issue.state.type === 'completed';
     const label = fixed ? 'Fixed' : 'Closed';
     const link = `<${issue.url}|${slackEscape(issue.identifier)}>`;
-    const by = actor ? ` by ${slackEscape(actor)}` : '';
+    const by = actor ? ` by ${actor}` : '';
     const plainBy = actor ? ` by ${actor}` : '';
     const reporter = reporterSlackId && isSlackUserId(reporterSlackId) ? `<@${reporterSlackId}> ` : '';
     const ask = fixed ? 'Please check it on your side and reply here if it still happens.' : 'Reply here if it still happens.';
     return {
-      mrkdwn: `${reporter}*${label}:* ${link} is *${slackEscape(issue.state.name)}*${by}. ${ask}`,
+      mrkdwn: `${reporter}*${label}:* ${link} is *${plainName(issue.state.name) ?? 'closed'}*${by}. ${ask}`,
       plain: `${label}: ${issue.identifier} is ${issue.state.name}${plainBy}. ${ask}`,
     };
   }
@@ -1181,33 +1186,48 @@ export function createBugApp(config: BugAppConfig): BugApp {
         return release(json({ error: 'Slack update failed' }, 502));
       }
 
+      // Reactions and the close reply follow state changes only. An assignee change rewrites the status
+      // line above and nothing else, so it can never claim a close (or credit its own actor for one).
+      if (!stateChanged) return json({ ok: true });
+
       const type = issue.state.type;
       const want = type === 'completed' ? DONE_REACTION : type === 'canceled' ? features.canceledReaction : null;
-      let closedNow = false;
-      for (const name of [DONE_REACTION, features.canceledReaction]) {
-        const result = name === want
-          ? await addReaction(slack, channelId, ts, name)
-          : await removeReaction(slack, channelId, ts, name);
+      // Stale reactions go first and the wanted one last, so nothing can fail after rBug's close reaction
+      // is added except the reply, which takes the reaction back.
+      for (const name of [DONE_REACTION, features.canceledReaction].filter((n) => n !== want)) {
+        const result = await removeReaction(slack, channelId, ts, name);
         if (!result.ok) {
-          log.error('slack_status_failed', { step: name === want ? 'react' : 'unreact', code: result.error });
+          log.error('slack_status_failed', { step: 'unreact', code: result.error });
           return release(json({ error: 'Slack update failed' }, 502));
         }
-        if (name === want && (result.value as { added?: boolean } | undefined)?.added) closedNow = true;
       }
-
-      // One thread reply per close. rBug's own close reaction marks it: only the delivery that added the
-      // reaction posts, so retries and concurrent deliveries stay silent, and a reopen (which removes the
-      // reaction) followed by a new close posts again. A failed post removes the reaction, so Linear's
-      // retry adds it back and posts.
-      if (closedNow && want) {
-        const actor = payload.actor?.type === 'user' && typeof payload.actor.name === 'string'
-          ? truncate(payload.actor.name.trim(), 80) || null
-          : null;
-        const reply = closeReply(issue, thread.reporterSlackId ?? null, actor);
-        if (!(await postThreadReply(slack, channelId, ts, reply.plain, reply.mrkdwn))) {
-          log.error('slack_status_failed', { step: 'reply' });
-          await removeReaction(slack, channelId, ts, want);
+      if (want) {
+        const result = await addReaction(slack, channelId, ts, want);
+        if (!result.ok) {
+          log.error('slack_status_failed', { step: 'react', code: result.error });
           return release(json({ error: 'Slack update failed' }, 502));
+        }
+        // One thread reply per close. rBug's own close reaction marks it: only the delivery that added the
+        // reaction posts, so retries and concurrent deliveries stay silent, and a reopen (which removes the
+        // reaction) followed by a new close posts again. Any failure posting takes the reaction back, so
+        // Linear's retry adds it again and posts. Replies go only to a thread named in the signed block,
+        // never to one a host parser read from an editable description.
+        if (result.value.added && hookMeta?.thread) {
+          const actor = payload.actor?.type === 'user' && typeof payload.actor.name === 'string'
+            ? plainName(payload.actor.name)
+            : null;
+          const reply = closeReply(issue, hookMeta.thread.reporterSlackId ?? null, actor);
+          let posted = false;
+          try {
+            posted = await postThreadReply(slack, channelId, ts, reply.plain, reply.mrkdwn);
+          } catch {
+            posted = false;
+          }
+          if (!posted) {
+            log.error('slack_status_failed', { step: 'reply' });
+            await removeReaction(slack, channelId, ts, want).catch(() => undefined);
+            return release(json({ error: 'Slack update failed' }, 502));
+          }
         }
       }
     } catch {
