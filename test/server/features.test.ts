@@ -1324,3 +1324,18 @@ test('the Slack report stays under 3000 characters with a long path', async () =
   const blocks = (calls.find((c) => c.url.pathname === '/api/chat.postMessage')?.body as { blocks: Array<{ text?: { text: string } }> }).blocks;
   for (const b of blocks) if (b.text) expect(b.text.text.length).toBeLessThan(3000);
 });
+
+test('titles with a screenshot: a second line cannot ground an invented first line', async () => {
+  const { titleFromShotAnswer } = await import('../../src/server/titles.js');
+  const raw = JSON.stringify({ source: 'words', visible_error: '', title: 'Patient age is calculated wrong\nPortal' });
+  expect(titleFromShotAnswer(raw, { description: 'Portal opens slowly' })).toBeNull();
+});
+
+test('titles with a screenshot: a failures title must match the failed request itself', async () => {
+  const { titleFromShotAnswer } = await import('../../src/server/titles.js');
+  const failures = ['GET /api/status → 503'];
+  const invented = JSON.stringify({ source: 'failures', visible_error: '', title: 'Payroll error deletes invoices' });
+  expect(titleFromShotAnswer(invented, { description: 'x', failures })).toBeNull();
+  const real = JSON.stringify({ source: 'failures', visible_error: '', title: 'Status check request fails with 503' });
+  expect(titleFromShotAnswer(real, { description: 'x', failures })).toBe('Status check request fails with 503');
+});

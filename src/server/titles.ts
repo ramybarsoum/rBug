@@ -85,6 +85,7 @@ function grounded(title: string, source: string): boolean {
 export function titleFromShotAnswer(
   raw: string,
   sources: { description: string; failures?: string[] } = { description: '' },
+  max = 120,
 ): string | null {
   let answer: { source?: unknown; visible_error?: unknown; title?: unknown };
   try {
@@ -92,7 +93,8 @@ export function titleFromShotAnswer(
   } catch {
     return null;
   }
-  const title = typeof answer.title === 'string' ? answer.title.trim() : '';
+  // Validate the exact title that will be published: cleaned to one line and cut to length first.
+  const title = typeof answer.title === 'string' ? safePhrase(answer.title, max) ?? '' : '';
   if (!title || answer.source === 'none' || NONE.test(title)) return null;
   if (!['words', 'screenshot', 'failures'].includes(answer.source as string)) return null;
   // Every answer must be grounded in what it claims to come from, so an invented symptom is dropped.
@@ -101,7 +103,8 @@ export function titleFromShotAnswer(
     if (seen.length < 8 || !/\p{L}{3,}/u.test(seen) || !grounded(title, seen)) return null;
   }
   if (answer.source === 'words' && !grounded(title, sources.description)) return null;
-  if (answer.source === 'failures' && !(sources.failures?.length && grounded(title, `${sources.failures.join(' ')} request requests fails failed failing error`))) return null;
+  // Only the failed requests themselves count: no generic words are added to them.
+  if (answer.source === 'failures' && !(sources.failures?.length && grounded(title, sources.failures.join(' ')))) return null;
   return title;
 }
 
@@ -150,8 +153,7 @@ export async function generatePhrase(
     const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const raw = body.choices?.[0]?.message?.content?.trim() ?? '';
     if (shot) {
-      const fromShot = titleFromShotAnswer(raw, { description: input.description, failures: input.failures });
-      return fromShot === null ? null : safePhrase(fromShot, max);
+      return titleFromShotAnswer(raw, { description: input.description, failures: input.failures }, max);
     }
     if (NONE.test(raw.replace(/^["'`]+|["'`.]+$/g, ''))) return null;
     return safePhrase(raw, max);
