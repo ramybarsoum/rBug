@@ -216,13 +216,23 @@ export async function updateMessage(
   return body.ok ? { ok: true, value: undefined } : { ok: false, error: body.error ?? 'unknown' };
 }
 
-/** Adds a reaction. Slack's already_reacted means the reaction is there, which is success. */
-export async function addReaction(ctx: SlackCtx, channelId: string, ts: string, name: string): Promise<SlackResult> {
+/**
+ * Adds a reaction. Slack's already_reacted means the reaction is there, which is success. `added` is true
+ * only when this call put it there: Slack accepts one add per user and message, so exactly one of several
+ * concurrent callers sees `added`.
+ */
+export async function addReaction(
+  ctx: SlackCtx,
+  channelId: string,
+  ts: string,
+  name: string,
+): Promise<SlackResult<{ added: boolean }>> {
   const body = await slackCall<{ ok?: boolean; error?: string }>(ctx, 'reactions.add', {
     body: { channel: channelId, timestamp: ts, name },
   });
-  return body.ok || body.error === 'already_reacted'
-    ? { ok: true, value: undefined }
+  if (body.ok) return { ok: true, value: { added: true } };
+  return body.error === 'already_reacted'
+    ? { ok: true, value: { added: false } }
     : { ok: false, error: body.error ?? 'unknown' };
 }
 

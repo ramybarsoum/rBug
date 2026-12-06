@@ -45,8 +45,10 @@ export interface FeaturesConfig {
     canRead?: (reporter: Reporter, candidate: DuplicateCandidate) => boolean | Promise<boolean>;
   };
   /**
-   * Send the report description (and a short evidence summary) to the configured OpenAI model to write
-   * clearer issue titles and one-line summaries. Needs `openai`. Default off: an openai key alone only
+   * Send the report description (and any failed requests, plus the first screenshot when `screenshots`
+   * is on) to the configured OpenAI model to write clearer issue titles and one-line summaries. The title
+   * draws on, in order: what the reporter wrote, clear errors visible in the screenshot, failed requests.
+   * When none names a problem, the reporter's first line stays the title. Needs `openai`. Default off: an openai key alone only
    * enables screenshot drafts.
    */
   generatedTitles?: boolean | {
@@ -56,6 +58,12 @@ export interface FeaturesConfig {
      * usual title. It gates titles at creation only.
      */
     when?: (request: Request, body: BugReportBody) => boolean | Promise<boolean>;
+    /**
+     * Also send the report's first screenshot (the edited image the reporter attached) with the title
+     * request, so a clear error visible on screen can name the problem when the reporter's words don't.
+     * Default false: without it no image leaves for titles.
+     */
+    screenshots?: boolean;
   };
   /** Let the original reporter add detail to a report. Needs Linear. Default off. */
   followUps?: boolean;
@@ -63,7 +71,10 @@ export interface FeaturesConfig {
    * Keep the Slack report's status line in step with Linear. Needs linear.webhookSecret. Default on when the
    * secret is set. Each verified webhook reads the issue's current state from Linear and rewrites the status
    * line on the report's Slack message (chat.update), then sets a reaction: white_check_mark when completed,
-   * `canceledReaction` when canceled, none otherwise. No thread replies are posted.
+   * `canceledReaction` when canceled, none otherwise. When an issue is completed or canceled, one reply is
+   * posted in the report's thread ("Fixed" or "Closed", the state, who closed it and the Linear link,
+   * mentioning the reporter). rBug's own close reaction marks the reply as posted, so webhook retries and
+   * concurrent deliveries post nothing more; reopening and closing again posts a new reply.
    */
   linearSync?: boolean | {
     /** Slack emoji name added when the issue is canceled. Default no_entry_sign. */
