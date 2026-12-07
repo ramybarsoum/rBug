@@ -7,7 +7,7 @@ import { startEvidence, type EvidenceCapture } from '../client/evidence.js';
 import type { Evidence } from '../server/evidence.js';
 import type { createScreenshotEditor } from '../client/screenshot.js';
 import {
-  captureScreenshot, createAttachments, fileToBase64, type Rect,
+  CaptureFailed, captureScreenshotWithStats, createAttachments, fileToBase64, type CaptureStats, type Rect,
 } from '../client/screenshot.js';
 
 export interface ReportBugTriggerProps {
@@ -66,6 +66,8 @@ const button: CSSProperties = {
 
 interface ReportSession {
   screenshot?: File;
+  /** How the auto-capture went (time, path, tries), sent with the report to measure it. */
+  captureStats?: CaptureStats;
   /** What happened before the report opened. Present only when the steps module is on. */
   evidence?: Evidence;
   /** Called after a report is sent, to start the next trail from nothing. */
@@ -116,14 +118,19 @@ export function ReportBugButton({
     const evidence = capture.current?.snapshot();
     const controller = new AbortController();
     active.current = controller;
-    const screenshot = autoCapture ? await captureScreenshot().catch(() => undefined) : undefined;
+    // A failed capture still reports how long it took (marked failed), so slow phones show up.
+    const captured = autoCapture
+      ? await captureScreenshotWithStats().catch((err: unknown) =>
+          err instanceof CaptureFailed ? { file: undefined, stats: err.stats } : undefined)
+      : undefined;
+    const screenshot = captured?.file;
     opening.current = false;
     if (controller.signal.aborted) return;
 
     const client = createRBugClient({ endpoint, headers, credentials });
     const config = client.getConfig(controller.signal).catch(() => fallback);
     setSession({
-      screenshot, evidence, config, client, controller,
+      screenshot, captureStats: captured?.stats, evidence, config, client, controller,
       clearEvidence: () => capture.current?.clear(),
     });
   }
@@ -422,6 +429,7 @@ function ReportDialog({ session, close, onSubmitted, className }: {
         }))),
         ...(settings.features?.steps && session.evidence ? { evidence: session.evidence } : {}),
         ...(duplicateOf ? { duplicate_of: duplicateOf } : {}),
+        ...(session.captureStats ? { capture: session.captureStats } : {}),
       };
       if (session.controller.signal.aborted) return;
       const data = await session.client.submit(body);

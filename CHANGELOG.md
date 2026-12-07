@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.8
+
+- Faster capture on WebKit (Safari, and every browser on iPhone and iPad). The shifted copy for scrolled panels usually paints blank there, so it only cost a second full render before the plain capture. On WebKit the plain capture now runs directly. Elsewhere, scrolled panels keep their position as before.
+- New `captureScreenshotWithStats()` in `rbug/client` returns the image with that capture's own time, path (`plain`, `shifted`, `plain-after-shifted`) and tries, with no page content; a failed capture throws `CaptureFailed` carrying the same stats, marked `failed`, and the issue line then reads "failed after 9.1 s, plain, 3 tries". `lastCaptureStats()` and `isWebKit()` (a user-agent heuristic) are exported too. A report may send the stats as `capture`; the server validates them (a possible try count for each path) and shows one line on the issue ("Screenshot capture: 8.2 s, plain, 1 try"), so slow captures can be measured on real devices. The bundled React widget sends them.
+- Known limit: on WebKit, scrolled panels are captured at their top.
+
 ## 0.5.7
 
 - Fixed blank screenshots on phones (WebKit). Every capture is checked for a blank render on a 96 x 96 copy. The shifted copy (used when something is scrolled) is decoded and given a frame, drawn twice, and falls back to the plain capture if it is blank or fails in any step. The plain capture gets three tries, and one that is still blank is not attached at all, so a white screenshot never reaches Linear or Slack.

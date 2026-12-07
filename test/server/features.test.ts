@@ -1339,3 +1339,29 @@ test('titles with a screenshot: a failures title must match the failed request i
   const real = JSON.stringify({ source: 'failures', visible_error: '', title: 'Status check request fails with 503' });
   expect(titleFromShotAnswer(real, { description: 'x', failures })).toBe('Status check request fails with 503');
 });
+
+test('capture stats: valid ones show on the issue, anything else is ignored', async () => {
+  const { captureStats } = await import('../../src/server/index.js');
+  expect(captureStats({ ms: 8234.6, path: 'plain', attempts: 1 })).toEqual({ ms: 8235, path: 'plain', attempts: 1 });
+  for (const bad of [
+    null, 'x', { ms: -1, path: 'plain', attempts: 1 }, { ms: 5, path: 'other', attempts: 1 },
+    { ms: 5, path: 'plain', attempts: 1.5 }, { ms: 1e9, path: 'plain', attempts: 1 },
+    { ms: 5, path: 'shifted', attempts: 0 }, { ms: 5, path: 'plain-after-shifted', attempts: 1 },
+    { ms: 5, path: 'plain', attempts: 9 },
+  ]) {
+    expect(captureStats(bad)).toBeNull();
+  }
+  const { app, calls } = setup({ ownership: registry }, { users: [] });
+  await app.handleReport(post({ ...report, capture: { ms: 8234, path: 'plain-after-shifted', attempts: 2 } }));
+  const input = (calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
+  expect(input.description).toContain('**Screenshot capture:** 8.2 s, plain-after-shifted, 2 tries');
+  const plain = setup({ ownership: registry }, { users: [] });
+  await plain.app.handleReport(post({ ...report, capture: { ms: 'slow', path: 'plain', attempts: 1 } }));
+  const none = (plain.calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
+  expect(none.description).not.toContain('Screenshot capture');
+  const failed = setup({ ownership: registry }, { users: [] });
+  await failed.app.handleReport(post({ ...report, capture: { ms: 9100, path: 'plain', attempts: 3, failed: true } }));
+  const lost = (failed.calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
+  expect(lost.description).toContain('**Screenshot capture:** failed after 9.1 s, plain, 3 tries');
+  expect(captureStats({ ms: 5, path: 'plain', attempts: 1, failed: 'yes' })).toBeNull();
+});
