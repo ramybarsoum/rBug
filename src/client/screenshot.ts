@@ -124,7 +124,34 @@ async function looksBlank(blob: Blob | null): Promise<boolean> {
  * the shifted copy is used only when it renders, else the plain capture. Overlays marked
  * `data-rbug-overlay` and password fields are left out.
  */
+/** How the last capture went: how long it took, which path made the picture, and how many tries. */
+export interface CaptureStats {
+  ms: number;
+  path: 'plain' | 'shifted' | 'plain-after-shifted';
+  attempts: number;
+}
+let lastStats: CaptureStats | null = null;
+/** The last capture's timing and path (no page content), for the report, or null. */
+export function lastCaptureStats(): CaptureStats | null {
+  return lastStats;
+}
+
+/**
+ * True on WebKit (Safari, and every browser on iPhone and iPad). There the shifted copy usually
+ * paints blank, so it only costs a second full render before the plain capture: it is skipped.
+ */
+export function isWebKit(userAgent: string): boolean {
+  return /AppleWebKit/i.test(userAgent) && !/(?:Chrome|Chromium|Edg|OPR)\//i.test(userAgent);
+}
+
 export async function captureScreenshot(): Promise<File> {
+  const started = performance.now();
+  lastStats = null;
+  let attempts = 0;
+  const done = (file: File, path: CaptureStats['path']) => {
+    lastStats = { ms: Math.round(performance.now() - started), path, attempts };
+    return file;
+  };
   await frame();
   const { toBlob, toSvg } = await preloadCapture() as typeof import('html-to-image');
   const root = document.documentElement;
@@ -143,12 +170,15 @@ export async function captureScreenshot(): Promise<File> {
   };
   // The plain capture, checked: WebKit can paint it blank on a cold first try, so it gets three
   // tries, and a capture that is still blank is not attached at all.
-  const plain = async (): Promise<File> => {
-    for (let attempt = 0; attempt < 3; attempt++) {
+  // Two tries: each one is a full render, which is the slow part on a phone.
+  const plain = async (path: CaptureStats['path'] = 'plain'): Promise<File> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      attempts++;
       const blob = await toBlob(root, { ...options, pixelRatio: ratio });
-      if (!(await looksBlank(blob))) return pngFile(blob, 'bug-screenshot.png');
+      if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), path);
       await frame();
     }
+    lastStats = { ms: Math.round(performance.now() - started), path, attempts };
     throw new Error('Could not create screenshot.');
   };
 
@@ -160,9 +190,10 @@ export async function captureScreenshot(): Promise<File> {
         el.setAttribute(SCROLL_MARK, `${el.scrollTop},${el.scrollLeft}`);
       }
     }
-    if (!marked.length) return await plain();
+    if (!marked.length || isWebKit(navigator.userAgent)) return await plain();
     // Any failure in the shifted copy (parse, render, read back, encode) falls back to the plain one.
     try {
+      attempts++;
       const svgUrl = await toSvg(root, options);
       const prefix = 'data:image/svg+xml;charset=utf-8,';
       const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
@@ -170,12 +201,12 @@ export async function captureScreenshot(): Promise<File> {
         shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
         const img = await loadImage(prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc)));
         const blob = await drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
-        if (!(await looksBlank(blob))) return pngFile(blob, 'bug-screenshot.png');
+        if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), 'shifted');
       }
     } catch {
       // fall through to the plain capture
     }
-    return await plain();
+    return await plain('plain-after-shifted');
   } finally {
     for (const el of marked) {
       try { el.removeAttribute(SCROLL_MARK); } catch { /* keep removing the rest */ }

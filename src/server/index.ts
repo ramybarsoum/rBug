@@ -118,6 +118,18 @@ export interface BugReportBody {
   evidence?: Evidence;
   /** Linear issue id from POST /matches. Only accepted when features.duplicates is on. */
   duplicate_of?: string;
+  /** How the screen capture went (time, path, tries), shown on the issue to measure it. No content. */
+  capture?: { ms: number; path: 'plain' | 'shifted' | 'plain-after-shifted'; attempts: number };
+}
+
+/** The capture stats a client sent, kept only when every field is in its expected shape. */
+export function captureStats(value: unknown): { ms: number; path: string; attempts: number } | null {
+  if (!value || typeof value !== 'object') return null;
+  const { ms, path, attempts } = value as Record<string, unknown>;
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || ms > 600_000) return null;
+  if (path !== 'plain' && path !== 'shifted' && path !== 'plain-after-shifted') return null;
+  if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 0 || attempts > 10) return null;
+  return { ms: Math.round(ms), path, attempts };
 }
 
 /** What POST <base>/matches takes: the page and the description, nothing else. */
@@ -629,6 +641,7 @@ export function createBugApp(config: BugAppConfig): BugApp {
         screenshotUrls: uploaded.urls,
         steps,
         routing: owner?.routing ?? null,
+        capture: captureStats(body.capture),
       });
       try {
         issue = await createIssue(linear, {

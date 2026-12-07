@@ -43,3 +43,12 @@ test('isUniform: a blank render is detected, a real picture is not', () => {
   expect(isUniform(page)).toBe(false);
   expect(isUniform([250, 250, 250, 255, 253, 251, 249, 255])).toBe(true); // within tolerance
 });
+
+test('isWebKit: Safari and every iPhone browser are WebKit; Chrome, Edge and Opera on desktop are not', async () => {
+  const { isWebKit } = await import('../../src/client/screenshot.js');
+  expect(isWebKit('Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/157.0.8103.51 Mobile/15E148 Safari/604.1')).toBe(true);
+  expect(isWebKit('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15')).toBe(true);
+  expect(isWebKit('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36')).toBe(false);
+  expect(isWebKit('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0')).toBe(false);
+  expect(isWebKit('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0')).toBe(false);
+});
