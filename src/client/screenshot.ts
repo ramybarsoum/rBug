@@ -124,14 +124,25 @@ async function looksBlank(blob: Blob | null): Promise<boolean> {
  * the shifted copy is used only when it renders, else the plain capture. Overlays marked
  * `data-rbug-overlay` and password fields are left out.
  */
-/** How the last capture went: how long it took, which path made the picture, and how many tries. */
+/** How a capture went: how long it took, which path made the picture, and how many tries. */
 export interface CaptureStats {
   ms: number;
   path: 'plain' | 'shifted' | 'plain-after-shifted';
   attempts: number;
 }
+
+/** A failed capture, with how far it got (for measuring), never page content. */
+export class CaptureFailed extends Error {
+  constructor(readonly stats: CaptureStats) {
+    super('Could not create screenshot.');
+  }
+}
+
 let lastStats: CaptureStats | null = null;
-/** The last capture's timing and path (no page content), for the report, or null. */
+/**
+ * The most recent capture's stats. Prefer `captureScreenshotWithStats`, whose stats belong to that
+ * one capture; this is only the latest of any.
+ */
 export function lastCaptureStats(): CaptureStats | null {
   return lastStats;
 }
@@ -144,13 +155,24 @@ export function isWebKit(userAgent: string): boolean {
   return /AppleWebKit/i.test(userAgent) && !/(?:Chrome|Chromium|Edg|OPR)\//i.test(userAgent);
 }
 
+/** `captureScreenshotWithStats`, returning only the image (unchanged API). */
 export async function captureScreenshot(): Promise<File> {
+  return (await captureScreenshotWithStats()).file;
+}
+
+/** The capture with its own stats: this capture's time, path and tries (no page content). */
+export async function captureScreenshotWithStats(): Promise<{ file: File; stats: CaptureStats }> {
   const started = performance.now();
-  lastStats = null;
   let attempts = 0;
+  const stats = (path: CaptureStats['path']): CaptureStats => ({
+    ms: Math.round(performance.now() - started),
+    path,
+    attempts,
+  });
   const done = (file: File, path: CaptureStats['path']) => {
-    lastStats = { ms: Math.round(performance.now() - started), path, attempts };
-    return file;
+    const s = stats(path);
+    lastStats = s;
+    return { file, stats: s };
   };
   await frame();
   const { toBlob, toSvg } = await preloadCapture() as typeof import('html-to-image');
@@ -170,16 +192,15 @@ export async function captureScreenshot(): Promise<File> {
   };
   // The plain capture, checked: WebKit can paint it blank on a cold first try, so it gets three
   // tries, and a capture that is still blank is not attached at all.
-  // Two tries: each one is a full render, which is the slow part on a phone.
-  const plain = async (path: CaptureStats['path'] = 'plain'): Promise<File> => {
-    for (let attempt = 0; attempt < 2; attempt++) {
+  // Three tries (WebKit can paint a cold first render blank); a capture still blank is not attached.
+  const plain = async (path: CaptureStats['path'] = 'plain'): Promise<{ file: File; stats: CaptureStats }> => {
+    for (let attempt = 0; attempt < 3; attempt++) {
       attempts++;
       const blob = await toBlob(root, { ...options, pixelRatio: ratio });
       if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), path);
       await frame();
     }
-    lastStats = { ms: Math.round(performance.now() - started), path, attempts };
-    throw new Error('Could not create screenshot.');
+    throw new CaptureFailed(stats(path));
   };
 
   const marked: HTMLElement[] = [];

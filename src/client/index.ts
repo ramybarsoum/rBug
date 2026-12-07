@@ -6,7 +6,7 @@ export type { BugAppClientConfig, BugReportBody, BugReportResult, FollowUpBody, 
 export { crashEvidence, evidenceFromError, hashMessage, parseFrames, startEvidence } from './evidence.js';
 export {
   captureScreenshot, createAttachments, createScreenshotEditor, editScreenshot, fileToBase64, normalizeImage, planEdit,
-  isWebKit, lastCaptureStats, preloadCapture,
+  captureScreenshotWithStats, CaptureFailed, isWebKit, lastCaptureStats, preloadCapture,
 } from './screenshot.js';
 export type { Attachment, AttachmentsOptions, CaptureStats, EditPlan, Rect, ScreenshotEdits, ScreenshotEditorOptions, ScreenshotEnv } from './screenshot.js';
 export type { ErrorEvidenceEvent, EvidenceCapture, StartEvidenceOptions } from './evidence.js';

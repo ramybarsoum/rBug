@@ -209,7 +209,7 @@ export interface DescriptionFields {
   steps?: string[];
   routing?: RoutingInfo | null;
   /** The screen capture's time, path and tries, already validated. */
-  capture?: { ms: number; path: string; attempts: number } | null;
+  capture?: { ms: number; path: 'plain' | 'shifted' | 'plain-after-shifted'; attempts: number } | null;
 }
 
 function stepsSection(steps: string[] | undefined): string[] {

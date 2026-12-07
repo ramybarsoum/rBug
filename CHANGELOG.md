@@ -3,8 +3,8 @@
 ## 0.5.8
 
 - Faster capture on WebKit (Safari, and every browser on iPhone and iPad). The shifted copy for scrolled panels usually paints blank there, so it only cost a second full render before the plain capture. On WebKit the plain capture now runs directly. Elsewhere, scrolled panels keep their position as before.
-- The plain capture gets two tries instead of three. Each try is a full render, which is the slow part on a phone.
-- New `lastCaptureStats()` in `rbug/client` gives the last capture's time, path (`plain`, `shifted`, `plain-after-shifted`) and number of tries, with no page content, plus `isWebKit()`. A report may send them as `capture`; the server validates them and shows one line on the issue ("Screenshot capture: 8.2 s, plain, 1 try"), so slow captures can be measured on real devices.
+- New `captureScreenshotWithStats()` in `rbug/client` returns the image with that capture's own time, path (`plain`, `shifted`, `plain-after-shifted`) and tries, with no page content; a failed capture throws `CaptureFailed` carrying the same stats. `lastCaptureStats()` and `isWebKit()` (a user-agent heuristic) are exported too. A report may send the stats as `capture`; the server validates them (a possible try count for each path) and shows one line on the issue ("Screenshot capture: 8.2 s, plain, 1 try"), so slow captures can be measured on real devices. The bundled React widget sends them.
+- Known limit: on WebKit, scrolled panels are captured at their top.
 
 ## 0.5.7
 

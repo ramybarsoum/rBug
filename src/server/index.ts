@@ -119,16 +119,28 @@ export interface BugReportBody {
   /** Linear issue id from POST /matches. Only accepted when features.duplicates is on. */
   duplicate_of?: string;
   /** How the screen capture went (time, path, tries), shown on the issue to measure it. No content. */
-  capture?: { ms: number; path: 'plain' | 'shifted' | 'plain-after-shifted'; attempts: number };
+  capture?: CaptureReport;
 }
 
-/** The capture stats a client sent, kept only when every field is in its expected shape. */
-export function captureStats(value: unknown): { ms: number; path: string; attempts: number } | null {
+/** How the screen capture went, as a report may send it (see `captureScreenshotWithStats`). */
+export interface CaptureReport {
+  ms: number;
+  path: 'plain' | 'shifted' | 'plain-after-shifted';
+  attempts: number;
+}
+
+/** The fewest tries each path can take: one render, or the shifted copy then a plain one. */
+const MIN_TRIES: Record<CaptureReport['path'], number> = { plain: 1, shifted: 1, 'plain-after-shifted': 2 };
+
+/** The capture stats a client sent, kept only when every field is in a possible shape. */
+export function captureStats(value: unknown): CaptureReport | null {
   if (!value || typeof value !== 'object') return null;
   const { ms, path, attempts } = value as Record<string, unknown>;
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || ms > 600_000) return null;
   if (path !== 'plain' && path !== 'shifted' && path !== 'plain-after-shifted') return null;
-  if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 0 || attempts > 10) return null;
+  if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < MIN_TRIES[path] || attempts > 4) {
+    return null;
+  }
   return { ms: Math.round(ms), path, attempts };
 }
 

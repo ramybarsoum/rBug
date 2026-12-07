@@ -1343,7 +1343,12 @@ test('titles with a screenshot: a failures title must match the failed request i
 test('capture stats: valid ones show on the issue, anything else is ignored', async () => {
   const { captureStats } = await import('../../src/server/index.js');
   expect(captureStats({ ms: 8234.6, path: 'plain', attempts: 1 })).toEqual({ ms: 8235, path: 'plain', attempts: 1 });
-  for (const bad of [null, 'x', { ms: -1, path: 'plain', attempts: 1 }, { ms: 5, path: 'other', attempts: 1 }, { ms: 5, path: 'plain', attempts: 1.5 }, { ms: 1e9, path: 'plain', attempts: 1 }]) {
+  for (const bad of [
+    null, 'x', { ms: -1, path: 'plain', attempts: 1 }, { ms: 5, path: 'other', attempts: 1 },
+    { ms: 5, path: 'plain', attempts: 1.5 }, { ms: 1e9, path: 'plain', attempts: 1 },
+    { ms: 5, path: 'shifted', attempts: 0 }, { ms: 5, path: 'plain-after-shifted', attempts: 1 },
+    { ms: 5, path: 'plain', attempts: 9 },
+  ]) {
     expect(captureStats(bad)).toBeNull();
   }
   const { app, calls } = setup({ ownership: registry }, { users: [] });
