@@ -1359,4 +1359,9 @@ test('capture stats: valid ones show on the issue, anything else is ignored', as
   await plain.app.handleReport(post({ ...report, capture: { ms: 'slow', path: 'plain', attempts: 1 } }));
   const none = (plain.calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
   expect(none.description).not.toContain('Screenshot capture');
+  const failed = setup({ ownership: registry }, { users: [] });
+  await failed.app.handleReport(post({ ...report, capture: { ms: 9100, path: 'plain', attempts: 3, failed: true } }));
+  const lost = (failed.calls.find((c) => c.operation === 'CreateIssue')?.body as { variables: { input: { description: string } } }).variables.input;
+  expect(lost.description).toContain('**Screenshot capture:** failed after 9.1 s, plain, 3 tries');
+  expect(captureStats({ ms: 5, path: 'plain', attempts: 1, failed: 'yes' })).toBeNull();
 });

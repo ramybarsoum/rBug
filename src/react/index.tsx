@@ -7,7 +7,7 @@ import { startEvidence, type EvidenceCapture } from '../client/evidence.js';
 import type { Evidence } from '../server/evidence.js';
 import type { createScreenshotEditor } from '../client/screenshot.js';
 import {
-  captureScreenshotWithStats, createAttachments, fileToBase64, type CaptureStats, type Rect,
+  CaptureFailed, captureScreenshotWithStats, createAttachments, fileToBase64, type CaptureStats, type Rect,
 } from '../client/screenshot.js';
 
 export interface ReportBugTriggerProps {
@@ -118,7 +118,11 @@ export function ReportBugButton({
     const evidence = capture.current?.snapshot();
     const controller = new AbortController();
     active.current = controller;
-    const captured = autoCapture ? await captureScreenshotWithStats().catch(() => undefined) : undefined;
+    // A failed capture still reports how long it took (marked failed), so slow phones show up.
+    const captured = autoCapture
+      ? await captureScreenshotWithStats().catch((err: unknown) =>
+          err instanceof CaptureFailed ? { file: undefined, stats: err.stats } : undefined)
+      : undefined;
     const screenshot = captured?.file;
     opening.current = false;
     if (controller.signal.aborted) return;

@@ -209,7 +209,7 @@ export interface DescriptionFields {
   steps?: string[];
   routing?: RoutingInfo | null;
   /** The screen capture's time, path and tries, already validated. */
-  capture?: { ms: number; path: 'plain' | 'shifted' | 'plain-after-shifted'; attempts: number } | null;
+  capture?: { ms: number; path: 'plain' | 'shifted' | 'plain-after-shifted'; attempts: number; failed?: boolean } | null;
 }
 
 function stepsSection(steps: string[] | undefined): string[] {
@@ -242,7 +242,8 @@ export function buildDescription(f: DescriptionFields): string {
   if (f.url) meta.push(`**URL:** ${f.url}`);
   if (f.userAgent) meta.push(`**Browser:** ${f.userAgent}`);
   if (f.capture) {
-    meta.push(`**Screenshot capture:** ${(f.capture.ms / 1000).toFixed(1)} s, ${f.capture.path}, ${f.capture.attempts} ${f.capture.attempts === 1 ? 'try' : 'tries'}`);
+    const tries = `${f.capture.attempts} ${f.capture.attempts === 1 ? 'try' : 'tries'}`;
+    meta.push(`**Screenshot capture:** ${f.capture.failed ? 'failed after ' : ''}${(f.capture.ms / 1000).toFixed(1)} s, ${f.capture.path}, ${tries}`);
   }
 
   const parts = [meta.join('\n'), `## What happened\n\n${neutralize(f.whatHappened.trim())}`];

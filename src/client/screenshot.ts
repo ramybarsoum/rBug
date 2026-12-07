@@ -129,6 +129,8 @@ export interface CaptureStats {
   ms: number;
   path: 'plain' | 'shifted' | 'plain-after-shifted';
   attempts: number;
+  /** True when every try came out blank and no image was made. */
+  failed?: boolean;
 }
 
 /** A failed capture, with how far it got (for measuring), never page content. */
@@ -200,7 +202,9 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
       if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), path);
       await frame();
     }
-    throw new CaptureFailed(stats(path));
+    const failure = { ...stats(path), failed: true };
+    lastStats = failure;
+    throw new CaptureFailed(failure);
   };
 
   const marked: HTMLElement[] = [];
