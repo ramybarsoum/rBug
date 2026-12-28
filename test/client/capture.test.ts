@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  holdLines, isUniform, LINE_MARK, onOneLine, onScreen, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
+  addRules, isUniform, onScreen, roomRule, SCROLL_MARK, shiftMarkedAreas, type Box, type FlexStyle, type MarkedArea,
 } from '../../src/client/screenshot.js';
 
 const box = (top: number, height = 100, left = 0, width = 300): Box => ({ top, left, bottom: top + height, right: left + width });
@@ -12,25 +12,36 @@ test('onScreen: only boxes that overlap the viewport count', () => {
   expect(onScreen(box(-100, 100), 400, 800)).toBe(false);
 });
 
-test('onOneLine: a row whose items share a line, whatever their heights; a wrapped one is not', () => {
-  const row = [box(10, 30, 0, 40), box(15, 20, 44, 60), box(10, 30, 108, 50)];
-  expect(onOneLine(row)).toBe(true);
-  expect(onOneLine([...row, box(44, 30, 0, 50)])).toBe(false);
-  expect(onOneLine([box(10, 30)])).toBe(false);
-  const column = [box(0, 30, 0, 40), box(34, 30, 10, 20)];
-  expect(onOneLine(column, true)).toBe(true);
-  expect(onOneLine([...column, box(0, 30, 44, 40)], true)).toBe(false);
+const flex = (own: Partial<FlexStyle> = {}): FlexStyle => ({
+  display: 'flex', flexWrap: 'wrap', flexDirection: 'row', writingMode: 'horizontal-tb',
+  width: '185.609px', height: '40px', marginRight: '0px', marginBottom: '8px', ...own,
 });
 
-test('holdLines: the copy gets one rule for its marked rows, before the page content, and nothing else changes', () => {
+test('roomRule: a wrapping row gets a little more room where it wraps, taken back from its margin', () => {
+  const wide = 'width:185.659px!important;max-width:none!important;flex:none!important;margin-right:-0.05px!important';
+  const tall = 'height:40.05px!important;max-height:none!important;flex:none!important;margin-bottom:7.95px!important';
+  expect(roomRule(flex())).toBe(wide);
+  expect(roomRule(flex({ display: 'inline-flex', flexWrap: 'wrap-reverse', flexDirection: 'row-reverse' }))).toBe(wide);
+  expect(roomRule(flex({ flexDirection: 'column' }))).toBe(tall);
+  expect(roomRule(flex({ writingMode: 'vertical-rl' }))).toBe(tall);
+  expect(roomRule(flex({ writingMode: 'vertical-rl', flexDirection: 'column' }))).toBe(wide);
+});
+
+test('roomRule: nothing else is touched', () => {
+  expect(roomRule(flex({ flexWrap: 'nowrap' }))).toBe(null);
+  expect(roomRule(flex({ display: 'block' }))).toBe(null);
+  expect(roomRule(flex({ width: 'auto' }))).toBe(null);
+});
+
+test('addRules: the copy gets the rules before the page content, and nothing else changes', () => {
   const prefix = 'data:image/svg+xml;charset=utf-8,';
-  const page = `<foreignObject width="100%"><div ${LINE_MARK}="3" style="flex-wrap: wrap;">100% &amp; foreignObject</div></foreignObject></svg>`;
-  const held = holdLines(prefix + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg">' + page), 3);
-  expect(held.startsWith(prefix)).toBe(true);
-  expect(decodeURIComponent(held.slice(prefix.length))).toBe(
-    `<svg xmlns="http://www.w3.org/2000/svg"><style>@layer rbug{[${LINE_MARK}="3"]{flex-wrap:nowrap!important}}</style>${page}`,
+  const page = '<foreignObject width="100%"><div style="flex-wrap: wrap;">100% &amp; foreignObject</div></foreignObject></svg>';
+  const copy = addRules(prefix + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg">' + page), '[a="0"]{width:1px!important}');
+  expect(copy.startsWith(prefix)).toBe(true);
+  expect(decodeURIComponent(copy.slice(prefix.length))).toBe(
+    `<svg xmlns="http://www.w3.org/2000/svg"><style>@layer rbug{[a="0"]{width:1px!important}}</style>${page}`,
   );
-  expect(() => holdLines(prefix + '%3Csvg%2F%3E', 3)).toThrow();
+  expect(() => addRules(prefix + '%3Csvg%2F%3E', '')).toThrow();
 });
 
 const area = (mark: string | null, kids: Array<{ transform: string; position: string }>): MarkedArea & { attrs: Record<string, string> } => {

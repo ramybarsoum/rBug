@@ -44,71 +44,39 @@ export function shiftMarkedAreas(areas: ArrayLike<MarkedArea>): void {
   }
 }
 
-/** The attribute that tells one capture's copy to keep this row on one line. Its value is that capture's number. */
-export const LINE_MARK = 'data-rbug-line';
+/** Extra room for a wrapping row in the copy, in pixels: three of the smallest steps browsers lay out in (1/64). */
+const SLACK = 0.05;
+
+/** What a wrapping flex container's room depends on, as `getComputedStyle` gives it. */
+export type FlexStyle = Pick<CSSStyleDeclaration,
+  'display' | 'flexWrap' | 'flexDirection' | 'writingMode' | 'width' | 'height' | 'marginRight' | 'marginBottom'>;
 
 /**
- * Adds the rule that keeps a capture's marked rows on one line to its copy, given and returned as an
- * SVG data URL. One rule, not an edit of each row: reading the copy of a large page back in takes
- * seconds. It comes first and in a layer, so it wins over the page's own `!important` rules, which are
- * in the copy too, layered or not.
+ * Sizes in the copy lose up to 1/64 pixel, so a wrapping row that fits exactly can lose its last item
+ * to a second line and show a layout bug the page doesn't have. This gives the row a little more room
+ * in the direction it wraps and takes it back from its margin, so nothing around it moves. The browser
+ * still decides where every line breaks. Null when the element can't wrap.
  */
-export function holdLines(svgUrl: string, capture: number): string {
+export function roomRule(style: FlexStyle): string | null {
+  if (style.flexWrap === 'nowrap' || !style.display.endsWith('flex')) return null;
+  const across = style.flexDirection.startsWith('row') === style.writingMode.startsWith('horizontal');
+  const [size, side] = across ? ['width', 'margin-right'] : ['height', 'margin-bottom'];
+  const length = parseFloat(across ? style.width : style.height);
+  const margin = parseFloat(across ? style.marginRight : style.marginBottom);
+  if (!Number.isFinite(length) || !Number.isFinite(margin)) return null;
+  const px = (value: number) => `${Number(value.toFixed(3))}px!important`;
+  return `${size}:${px(length + SLACK)};max-${size}:none!important;flex:none!important;${side}:${px(margin - SLACK)}`;
+}
+
+/**
+ * Adds style rules to a copy of the page, given and returned as an SVG data URL. Reading the copy of a
+ * large page back in to edit it takes seconds. The rules come first and in a layer, so they win over
+ * the page's own `!important` rules, which are in the copy too, layered or not.
+ */
+export function addRules(svgUrl: string, rules: string): string {
   const content = svgUrl.indexOf('%3CforeignObject');
   if (content < 0) throw new Error('This is not a copy of the page.');
-  const rule = encodeURIComponent(`<style>@layer rbug{[${LINE_MARK}="${capture}"]{flex-wrap:nowrap!important}}</style>`);
-  return svgUrl.slice(0, content) + rule + svgUrl.slice(content);
-}
-
-/** True when every box is on one line: across for a row, down for a column. */
-export function onOneLine(boxes: Box[], column = false): boolean {
-  if (boxes.length < 2) return false;
-  const [start, end] = column ? ['left', 'right'] as const : ['top', 'bottom'] as const;
-  return Math.max(...boxes.map((b) => b[start])) < Math.min(...boxes.map((b) => b[end]));
-}
-
-/**
- * The boxes of everything a flex container lays out: its elements, its bare text, and the children of
- * an item with `display: contents`. Null when it also lays out `::before` or `::after`, which can't be
- * measured.
- */
-function itemBoxes(container: Element): Box[] | null {
-  for (const pseudo of ['::before', '::after']) {
-    const { content, position } = getComputedStyle(container, pseudo);
-    if (content !== 'none' && content !== 'normal' && position !== 'absolute' && position !== 'fixed') return null;
-  }
-  const boxes: Box[] = [];
-  for (const node of Array.from(container.childNodes)) {
-    if (node instanceof Element) {
-      const { display } = getComputedStyle(node);
-      if (display === 'none') continue;
-      const inner = display === 'contents' ? itemBoxes(node) : [node.getBoundingClientRect()];
-      if (!inner) return null;
-      boxes.push(...inner);
-    } else if (node instanceof Text && node.data.trim()) {
-      const range = document.createRange();
-      range.selectNode(node);
-      boxes.push(range.getBoundingClientRect());
-    }
-  }
-  return boxes;
-}
-
-/**
- * The rows the copy must keep on one line. The copy gets every width rounded, so a wrapping row that
- * fits exactly can lose its last item to a second line and show a layout bug the page doesn't have.
- * Everything in the copy has a fixed size, so its single line already fills the row and not wrapping
- * moves nothing, except where `align-content` or `wrap-reverse` places the line: those rows are left
- * as they are. Only reads the page.
- */
-function linesToHold(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>('body *')).filter((el) => {
-    const style = getComputedStyle(el);
-    if (style.flexWrap !== 'wrap' || !style.display.endsWith('flex')) return false;
-    if (style.alignContent !== 'normal' && style.alignContent !== 'stretch') return false;
-    const boxes = itemBoxes(el);
-    return !!boxes && onOneLine(boxes, style.flexDirection.startsWith('column'));
-  });
+  return svgUrl.slice(0, content) + encodeURIComponent(`<style>@layer rbug{${rules}}</style>`) + svgUrl.slice(content);
 }
 
 let captureLib: Promise<typeof import('html-to-image')> | null = null;
@@ -186,8 +154,8 @@ async function looksBlank(blob: Blob | null): Promise<boolean> {
 
 /**
  * Captures exactly what is on screen: the viewport at the current scroll position, including inner
- * scroll areas. The live page is not moved: scrolled areas, and rows the copy must keep on one line,
- * only get a temporary data attribute, removed afterwards. With no scrolled area it is the plain
+ * scroll areas. The live page is not moved: scrolled areas and wrapping rows only get a temporary data
+ * attribute, removed afterwards. With no scrolled area it is the plain
  * capture; with one, the shifted copy is used only when it renders, else the plain capture. WebKit
  * always gets the plain capture. Overlays marked `data-rbug-overlay` and password fields are left out.
  */
@@ -261,15 +229,17 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
       !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
   };
   const marked: HTMLElement[] = [];
-  const lines: HTMLElement[] = [];
-  const capture = ++captures;
+  const rows: HTMLElement[] = [];
+  // Each capture has its own attribute, so one that hangs, or overlaps another, can't change its picture.
+  const rowMark = `data-rbug-row-${++captures}`;
+  let rules = '';
   const copy = async () => {
     const svgUrl = await toSvg(root, options);
-    return lines.length ? holdLines(svgUrl, capture) : svgUrl;
+    return rules ? addRules(svgUrl, rules) : svgUrl;
   };
-  /** The first try keeps the marked rows on one line. If that fails or comes out blank, the next is html-to-image's own picture. */
+  /** The first try has the row rules. If that fails or comes out blank, the next is html-to-image's own picture. */
   const plainPicture = async (attempt: number): Promise<Blob | null> => {
-    if (!lines.length || attempt) return toBlob(root, { ...options, pixelRatio: ratio });
+    if (!rules || attempt) return toBlob(root, { ...options, pixelRatio: ratio });
     // Rounded down, as a canvas does with the sizes html-to-image gives it.
     try { return await drawn(await loadImage(await copy()), Math.floor(innerWidth * ratio), Math.floor(innerHeight * ratio)); } catch { return null; }
   };
@@ -292,9 +262,12 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
   if (isWebKit(navigator.userAgent)) return plain();
   try {
     try {
-      for (const el of linesToHold()) {
-        lines.push(el);
-        el.setAttribute(LINE_MARK, String(capture));
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+        const rule = roomRule(getComputedStyle(el));
+        if (!rule) continue;
+        el.setAttribute(rowMark, String(rows.length));
+        rules += `[${rowMark}="${rows.length}"]{${rule}}`;
+        rows.push(el);
       }
     } catch { /* a wrapped row is better than no picture */ }
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
@@ -321,7 +294,7 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
     }
     return await plain('plain-after-shifted');
   } finally {
-    for (const [mark, els] of [[SCROLL_MARK, marked], [LINE_MARK, lines]] as const) {
+    for (const [mark, els] of [[SCROLL_MARK, marked], [rowMark, rows]] as const) {
       for (const el of els) {
         try { el.removeAttribute(mark); } catch { /* keep removing the rest */ }
       }
