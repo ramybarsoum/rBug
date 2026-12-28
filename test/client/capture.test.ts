@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  isUniform, onScreen, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
+  isUniform, onOneLine, onScreen, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
 } from '../../src/client/screenshot.js';
 
 const box = (top: number, height = 100, left = 0, width = 300): Box => ({ top, left, bottom: top + height, right: left + width });
@@ -10,6 +10,16 @@ test('onScreen: only boxes that overlap the viewport count', () => {
   expect(onScreen(box(750), 400, 800)).toBe(true);
   expect(onScreen(box(800), 400, 800)).toBe(false);
   expect(onScreen(box(-100, 100), 400, 800)).toBe(false);
+});
+
+test('onOneLine: a row whose items share a line, whatever their heights; a wrapped one is not', () => {
+  const row = [box(10, 30, 0, 40), box(15, 20, 44, 60), box(10, 30, 108, 50)];
+  expect(onOneLine(row)).toBe(true);
+  expect(onOneLine([...row, box(44, 30, 0, 50)])).toBe(false);
+  expect(onOneLine([box(10, 30)])).toBe(false);
+  const column = [box(0, 30, 0, 40), box(34, 30, 10, 20)];
+  expect(onOneLine(column, true)).toBe(true);
+  expect(onOneLine([...column, box(0, 30, 44, 40)], true)).toBe(false);
 });
 
 const area = (mark: string | null, kids: Array<{ transform: string; position: string }>): MarkedArea & { attrs: Record<string, string> } => {
