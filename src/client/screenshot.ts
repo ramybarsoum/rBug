@@ -44,6 +44,37 @@ export function shiftMarkedAreas(areas: ArrayLike<MarkedArea>): void {
   }
 }
 
+/** True when every box is on one line: across for a row, down for a column. */
+export function onOneLine(boxes: Box[], column = false): boolean {
+  if (boxes.length < 2) return false;
+  const [start, end] = column ? ['left', 'right'] as const : ['top', 'bottom'] as const;
+  return Math.max(...boxes.map((b) => b[start])) < Math.min(...boxes.map((b) => b[end]));
+}
+
+/**
+ * The copy gets every width rounded, so a wrapping row that fits exactly can lose its last item to a
+ * second line and show a layout bug the page doesn't have. Items that are on one line may not wrap
+ * while the picture is made: they already fit, so the page looks the same. Returns the undo.
+ */
+function keepLines(): () => void {
+  const kept: Array<{ style: CSSStyleDeclaration; value: string; priority: string }> = [];
+  const rows = Array.from(document.querySelectorAll<HTMLElement>('body *')).filter((el) => {
+    const style = getComputedStyle(el);
+    if (style.flexWrap === 'nowrap' || !style.display.endsWith('flex')) return false;
+    // An item with `display: contents` has no box: its children are the ones on the line.
+    const items = Array.from(el.children).flatMap((item) => getComputedStyle(item).display === 'contents' ? Array.from(item.children) : [item]);
+    const boxes = items.map((item) => item.getBoundingClientRect()).filter((b) => b.width && b.height);
+    return onOneLine(boxes, style.flexDirection.startsWith('column'));
+  });
+  for (const { style } of rows) {
+    kept.push({ style, value: style.getPropertyValue('flex-wrap'), priority: style.getPropertyPriority('flex-wrap') });
+    style.setProperty('flex-wrap', 'nowrap', 'important');
+  }
+  return () => {
+    for (const { style, value, priority } of kept) style.setProperty('flex-wrap', value, priority);
+  };
+}
+
 let captureLib: Promise<typeof import('html-to-image')> | null = null;
 /** Loads the capture code ahead of time (call it when the page is idle) so the flag opens faster. */
 export function preloadCapture(): Promise<unknown> {
@@ -119,8 +150,8 @@ async function looksBlank(blob: Blob | null): Promise<boolean> {
 
 /**
  * Captures exactly what is on screen: the viewport at the current scroll position, including inner
- * scroll areas. The live page is not moved: scrolled areas only get a temporary data attribute,
- * removed afterwards. With no scrolled area it is the plain capture rbug has always used; with one,
+ * scroll areas. The live page is not moved: scrolled areas only get a temporary data attribute, and
+ * rows that fit on one line a temporary `flex-wrap`, both removed afterwards. With no scrolled area it is the plain capture rbug has always used; with one,
  * the shifted copy is used only when it renders, else the plain capture. Overlays marked
  * `data-rbug-overlay` and password fields are left out.
  */
@@ -208,7 +239,9 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
   };
 
   const marked: HTMLElement[] = [];
+  let wrapAgain = () => {};
   try {
+    wrapAgain = keepLines();
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
       if (el.scrollTop || el.scrollLeft) {
         marked.push(el);
@@ -233,6 +266,7 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
     }
     return await plain('plain-after-shifted');
   } finally {
+    wrapAgain();
     for (const el of marked) {
       try { el.removeAttribute(SCROLL_MARK); } catch { /* keep removing the rest */ }
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.9
+
+- Fixed screenshots that showed wrapped buttons the page doesn't have. Chrome and Edge round every width in the copy, so a wrapping row (`flex-wrap`) that fits exactly could lose its last item to a second line. Items that are on one line in the page now stay on one line in the screenshot. They get a temporary inline `flex-wrap` while the picture is made, removed afterwards, and the page doesn't move. Safari and iPhone browsers didn't have this.
+
 ## 0.5.8
 
 - Faster capture on WebKit (Safari, and every browser on iPhone and iPad). The shifted copy for scrolled panels usually paints blank there, so it only cost a second full render before the plain capture. On WebKit the plain capture now runs directly. Elsewhere, scrolled panels keep their position as before.
