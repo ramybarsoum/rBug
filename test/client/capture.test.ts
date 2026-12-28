@@ -18,8 +18,8 @@ const flex = (own: Partial<FlexStyle> = {}): FlexStyle => ({
 });
 
 test('roomRule: a wrapping row gets a little more room where it wraps, taken back from its margin', () => {
-  const wide = 'width:185.659px!important;max-width:none!important;flex:none!important;margin-right:-0.05px!important';
-  const tall = 'height:40.05px!important;max-height:none!important;flex:none!important;margin-bottom:7.95px!important';
+  const wide = 'min-width:185.659px!important;margin-right:-0.05px!important';
+  const tall = 'min-height:40.05px!important;margin-bottom:7.95px!important';
   expect(roomRule(flex())).toBe(wide);
   expect(roomRule(flex({ display: 'inline-flex', flexWrap: 'wrap-reverse', flexDirection: 'row-reverse' }))).toBe(wide);
   expect(roomRule(flex({ flexDirection: 'column' }))).toBe(tall);

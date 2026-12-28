@@ -65,7 +65,8 @@ export function roomRule(style: FlexStyle): string | null {
   const margin = parseFloat(across ? style.marginRight : style.marginBottom);
   if (!Number.isFinite(length) || !Number.isFinite(margin)) return null;
   const px = (value: number) => `${Number(value.toFixed(3))}px!important`;
-  return `${size}:${px(length + SLACK)};max-${size}:none!important;flex:none!important;${side}:${px(margin - SLACK)}`;
+  // The least size wins over the size, the largest size and a parent's flex, and leaves the row's neighbours alone.
+  return `min-${size}:${px(length + SLACK)};${side}:${px(margin - SLACK)}`;
 }
 
 /**
