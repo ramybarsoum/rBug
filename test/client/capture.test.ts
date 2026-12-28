@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  isUniform, onOneLine, onScreen, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
+  isUniform, onOneLine, onScreen, sameLayout, SCROLL_MARK, shiftMarkedAreas, type Box, type MarkedArea,
 } from '../../src/client/screenshot.js';
 
 const box = (top: number, height = 100, left = 0, width = 300): Box => ({ top, left, bottom: top + height, right: left + width });
@@ -20,6 +20,13 @@ test('onOneLine: a row whose items share a line, whatever their heights; a wrapp
   const column = [box(0, 30, 0, 40), box(34, 30, 10, 20)];
   expect(onOneLine(column, true)).toBe(true);
   expect(onOneLine([...column, box(0, 30, 44, 40)], true)).toBe(false);
+});
+
+test('sameLayout: a moved or resized item is noticed, rounding noise is not', () => {
+  const row = [box(25, 20, 0, 40), box(25, 20, 44, 60)];
+  expect(sameLayout(row, [box(25.2, 20, 0.1, 40), box(25, 20, 44, 60)])).toBe(true);
+  expect(sameLayout(row, [box(0, 20, 0, 40), box(25, 20, 44, 60)])).toBe(false);
+  expect(sameLayout(row, [box(25, 20, 0, 40), box(25, 45, 44, 60)])).toBe(false);
 });
 
 const area = (mark: string | null, kids: Array<{ transform: string; position: string }>): MarkedArea & { attrs: Record<string, string> } => {

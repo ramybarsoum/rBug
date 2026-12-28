@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.10
+
+- Fixed a mistake in 0.5.9. A row that may wrap and is placed with `align-content` or `wrap-reverse` inside a taller container moved while the picture was made, in the picture and for a moment on the page. Each row is now measured again after it is held on one line, and a row whose items moved is left as it was. Update from 0.5.9.
+
 ## 0.5.9
 
 - Fixed screenshots that showed wrapped buttons the page doesn't have. Chrome and Edge round every width in the copy, so a wrapping row (`flex-wrap`) that fits exactly could lose its last item to a second line. Items that are on one line in the page now stay on one line in the screenshot. They get a temporary inline `flex-wrap` while the picture is made, removed afterwards, and the page doesn't move. Safari and iPhone browsers didn't have this.
