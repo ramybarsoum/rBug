@@ -2,7 +2,7 @@
 
 ## 0.5.11
 
-- The fix for wrapped rows now happens in the copy of the page, never on the page itself. 0.5.9 and 0.5.10 changed the style of those rows on the live page while the picture was made. A picture that stalled (an image that never loads) left them unable to wrap for as long as it hung. One that failed halfway could leave them that way for good and make no picture. The page now only gets a temporary `data-rbug-row-…` attribute, which changes nothing you can see.
+- The fix for wrapped rows now happens in the copy of the page, never on the page itself. 0.5.9 and 0.5.10 changed the style of those rows on the live page while the picture was made. A picture that stalled (an image that never loads) left them unable to wrap for as long as it hung. One that failed halfway could leave them that way for good and make no picture. The page now only gets a `data-rbug-row-…` attribute, which changes nothing you can see and is removed when the picture is done (a picture that never finishes leaves it behind).
 - It no longer decides which rows are on one line. Every wrapping row gets 0.05 pixel more room in the copy, enough to make up for the rounding, and the browser wraps it as it does on the page. That also covers rows 0.5.10 left out or got wrong: placed with `align-content` or `wrap-reverse`, with generated content, vertical text, or a page style marked `!important`.
 - Safari and iPhone browsers skip the step, since they never had the flaw. Update from 0.5.9 and 0.5.10.
 
