@@ -54,7 +54,8 @@ export const LINE_MARK = 'data-rbug-line';
 export function holdLines(svgUrl: string): string {
   const content = svgUrl.indexOf('%3CforeignObject');
   if (content < 0) throw new Error('This is not a copy of the page.');
-  const rule = encodeURIComponent(`<style>[${LINE_MARK}]{flex-wrap:nowrap!important}</style>`);
+  // `:not(#rbug)` lifts it above the page's own `!important` classes, which are in the copy too.
+  const rule = encodeURIComponent(`<style>[${LINE_MARK}]:not(#rbug){flex-wrap:nowrap!important}</style>`);
   return svgUrl.slice(0, content) + rule + svgUrl.slice(content);
 }
 
@@ -65,55 +66,24 @@ export function onOneLine(boxes: Box[], column = false): boolean {
   return Math.max(...boxes.map((b) => b[start])) < Math.min(...boxes.map((b) => b[end]));
 }
 
-/** True when every box is where it was, in the same size, measured from its own container. */
-export function sameLayout(before: Box[], after: Box[]): boolean {
-  return before.every((was, i) => {
-    const now = after[i]!;
-    return Math.abs(was.top - now.top) < 0.5 && Math.abs(was.left - now.left) < 0.5
-      && Math.abs(was.bottom - now.bottom) < 0.5 && Math.abs(was.right - now.right) < 0.5;
-  });
-}
-
-/** The items' boxes, measured from their container, so a row that only moved with its parent reads the same. */
-function boxesIn(container: Element, items: Element[]): Box[] {
-  const { top, left } = container.getBoundingClientRect();
-  return items.map((item) => item.getBoundingClientRect())
-    .map((b) => ({ top: b.top - top, left: b.left - left, bottom: b.bottom - top, right: b.right - left }));
-}
-
 /**
  * The rows the copy must keep on one line. The copy gets every width rounded, so a wrapping row that
  * fits exactly can lose its last item to a second line and show a layout bug the page doesn't have.
- * A row whose items would move without wrapping (`align-content`, `wrap-reverse`) is not one of them.
- * Finding that out holds the rows for a moment on the page: measured and put back before this returns,
- * so nothing is painted and no later step, slow or failed, can leave a row changed.
+ * Everything in the copy has a fixed size, so its single line already fills the row and not wrapping
+ * moves nothing, except where `align-content` or `wrap-reverse` places the line: those rows are left
+ * as they are. Only reads the page.
  */
 function linesToHold(): HTMLElement[] {
-  const rows = Array.from(document.querySelectorAll<HTMLElement>('body *')).flatMap((el) => {
+  return Array.from(document.querySelectorAll<HTMLElement>('body *')).filter((el) => {
     const style = getComputedStyle(el);
-    if (style.flexWrap === 'nowrap' || !style.display.endsWith('flex')) return [];
+    if (style.flexWrap !== 'wrap' || !style.display.endsWith('flex')) return false;
+    if (style.alignContent !== 'normal' && style.alignContent !== 'stretch') return false;
     // An item with `display: contents` has no box: its children are the ones on the line.
-    const items = Array.from(el.children)
+    const boxes = Array.from(el.children)
       .flatMap((item) => getComputedStyle(item).display === 'contents' ? Array.from(item.children) : [item])
-      .filter((item) => { const b = item.getBoundingClientRect(); return b.width && b.height; });
-    const before = boxesIn(el, items);
-    if (!onOneLine(before, style.flexDirection.startsWith('column'))) return [];
-    const value = el.style.getPropertyValue('flex-wrap');
-    const priority = el.style.getPropertyPriority('flex-wrap');
-    return [{ el, items, before, value, priority, unstyled: !el.hasAttribute('style') }];
+      .map((item) => item.getBoundingClientRect()).filter((b) => b.width && b.height);
+    return onOneLine(boxes, style.flexDirection.startsWith('column'));
   });
-  try {
-    for (const { el } of rows) el.style.setProperty('flex-wrap', 'nowrap', 'important');
-    return rows.filter(({ el, items, before }) => sameLayout(before, boxesIn(el, items))).map(({ el }) => el);
-  } finally {
-    for (const { el, value, priority, unstyled } of rows) {
-      try {
-        el.style.setProperty('flex-wrap', value, priority);
-        // Read first: Chrome writes the attribute late, and removing one it hasn't written leaves `style=""`.
-        if (unstyled && el.hasAttribute('style')) el.removeAttribute('style');
-      } catch { /* keep putting the rest back */ }
-    }
-  }
 }
 
 let captureLib: Promise<typeof import('html-to-image')> | null = null;
@@ -270,12 +240,11 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
     const svgUrl = await toSvg(root, options);
     return lines.length ? holdLines(svgUrl) : svgUrl;
   };
-  const draw = (img: HTMLImageElement) => drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
-  const plainPicture = async (): Promise<Blob | null> => {
-    if (lines.length) {
-      try { return await draw(await loadImage(await copy())); } catch { /* a wrapped row is better than no picture */ }
-    }
-    return toBlob(root, { ...options, pixelRatio: ratio });
+  /** The first try keeps the marked rows on one line. If that fails or comes out blank, the next is html-to-image's own picture. */
+  const plainPicture = async (attempt: number): Promise<Blob | null> => {
+    if (!lines.length || attempt) return toBlob(root, { ...options, pixelRatio: ratio });
+    // Rounded down, as a canvas does with the sizes html-to-image gives it.
+    try { return await drawn(await loadImage(await copy()), Math.floor(innerWidth * ratio), Math.floor(innerHeight * ratio)); } catch { return null; }
   };
   // The plain capture, checked: WebKit can paint it blank on a cold first try, so it gets three
   // tries, and a capture that is still blank is not attached at all.
@@ -283,7 +252,7 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
   const plain = async (path: CaptureStats['path'] = 'plain'): Promise<{ file: File; stats: CaptureStats }> => {
     for (let attempt = 0; attempt < 3; attempt++) {
       attempts++;
-      const blob = await plainPicture();
+      const blob = await plainPicture(attempt);
       if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), path);
       await frame();
     }
@@ -317,7 +286,7 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
       if (!doc.querySelector('parsererror')) {
         shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
         const img = await loadImage(prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc)));
-        const blob = await draw(img);
+        const blob = await drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
         if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), 'shifted');
       }
     } catch {

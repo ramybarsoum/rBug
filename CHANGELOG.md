@@ -2,7 +2,9 @@
 
 ## 0.5.11
 
-- Rows are now kept on one line in the copy of the page, never on the page itself. 0.5.9 and 0.5.10 held them on the live page while the picture was made, so a picture that stalled (an image that never loads) left those rows unable to wrap, even after the reporter pressed Skip, and one that failed halfway could leave them that way for good and make no picture. Finding the rows still checks the page's layout once, and puts it back before the browser draws anything. A failure there no longer costs the picture. Safari and iPhone browsers skip the step, since they never had the flaw. Update from 0.5.9 and 0.5.10.
+- Rows are now kept on one line in the copy of the page, never on the page itself. 0.5.9 and 0.5.10 changed the style of those rows on the live page while the picture was made. A picture that stalled (an image that never loads) left them unable to wrap, even after the reporter pressed Skip. One that failed halfway could leave them that way for good and make no picture. The page now only gets a `data-rbug-line` attribute, which changes nothing you can see, and it is removed when the picture is done.
+- Rows placed with `align-content` or `wrap-reverse` are drawn as in 0.5.8, so one that fits exactly can still wrap in the picture.
+- Safari and iPhone browsers skip the step, since they never had the flaw. Update from 0.5.9 and 0.5.10.
 
 ## 0.5.10
 
