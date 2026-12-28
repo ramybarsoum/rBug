@@ -51,28 +51,47 @@ export function onOneLine(boxes: Box[], column = false): boolean {
   return Math.max(...boxes.map((b) => b[start])) < Math.min(...boxes.map((b) => b[end]));
 }
 
+/** True when every box is where it was, in the same size, measured from its own container. */
+export function sameLayout(before: Box[], after: Box[]): boolean {
+  return before.every((was, i) => {
+    const now = after[i]!;
+    return Math.abs(was.top - now.top) < 0.5 && Math.abs(was.left - now.left) < 0.5
+      && Math.abs(was.bottom - now.bottom) < 0.5 && Math.abs(was.right - now.right) < 0.5;
+  });
+}
+
+/** The items' boxes, measured from their container, so a row that only moved with its parent reads the same. */
+function boxesIn(container: Element, items: Element[]): Box[] {
+  const { top, left } = container.getBoundingClientRect();
+  return items.map((item) => item.getBoundingClientRect())
+    .map((b) => ({ top: b.top - top, left: b.left - left, bottom: b.bottom - top, right: b.right - left }));
+}
+
 /**
  * The copy gets every width rounded, so a wrapping row that fits exactly can lose its last item to a
  * second line and show a layout bug the page doesn't have. Items that are on one line may not wrap
- * while the picture is made: they already fit, so the page looks the same. Returns the undo.
+ * while the picture is made. A row whose items would move without wrapping (`align-content`,
+ * `wrap-reverse`) is left as it is, so the page looks the same throughout. Returns the undo.
  */
 function keepLines(): () => void {
-  const kept: Array<{ style: CSSStyleDeclaration; value: string; priority: string }> = [];
-  const rows = Array.from(document.querySelectorAll<HTMLElement>('body *')).filter((el) => {
+  const rows = Array.from(document.querySelectorAll<HTMLElement>('body *')).flatMap((el) => {
     const style = getComputedStyle(el);
-    if (style.flexWrap === 'nowrap' || !style.display.endsWith('flex')) return false;
+    if (style.flexWrap === 'nowrap' || !style.display.endsWith('flex')) return [];
     // An item with `display: contents` has no box: its children are the ones on the line.
-    const items = Array.from(el.children).flatMap((item) => getComputedStyle(item).display === 'contents' ? Array.from(item.children) : [item]);
-    const boxes = items.map((item) => item.getBoundingClientRect()).filter((b) => b.width && b.height);
-    return onOneLine(boxes, style.flexDirection.startsWith('column'));
+    const items = Array.from(el.children)
+      .flatMap((item) => getComputedStyle(item).display === 'contents' ? Array.from(item.children) : [item])
+      .filter((item) => { const b = item.getBoundingClientRect(); return b.width && b.height; });
+    const before = boxesIn(el, items);
+    if (!onOneLine(before, style.flexDirection.startsWith('column'))) return [];
+    const value = el.style.getPropertyValue('flex-wrap');
+    const priority = el.style.getPropertyPriority('flex-wrap');
+    return [{ el, items, before, undo: () => el.style.setProperty('flex-wrap', value, priority) }];
   });
-  for (const { style } of rows) {
-    kept.push({ style, value: style.getPropertyValue('flex-wrap'), priority: style.getPropertyPriority('flex-wrap') });
-    style.setProperty('flex-wrap', 'nowrap', 'important');
-  }
-  return () => {
-    for (const { style, value, priority } of kept) style.setProperty('flex-wrap', value, priority);
-  };
+  for (const { el } of rows) el.style.setProperty('flex-wrap', 'nowrap', 'important');
+  // Measure them all before letting any go, so one row's undo can't change another's answer.
+  const moved = rows.filter(({ el, items, before }) => !sameLayout(before, boxesIn(el, items)));
+  for (const { undo } of moved) undo();
+  return () => { for (const { undo } of rows) undo(); };
 }
 
 let captureLib: Promise<typeof import('html-to-image')> | null = null;
