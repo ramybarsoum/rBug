@@ -44,18 +44,19 @@ export function shiftMarkedAreas(areas: ArrayLike<MarkedArea>): void {
   }
 }
 
-/** The attribute that tells the copy to keep this row on one line. */
+/** The attribute that tells one capture's copy to keep this row on one line. Its value is that capture's number. */
 export const LINE_MARK = 'data-rbug-line';
 
 /**
- * Adds the rule that keeps marked rows on one line to a copy, given and returned as an SVG data URL.
- * One rule, not an edit of each row: reading the copy of a large page back in takes seconds.
+ * Adds the rule that keeps a capture's marked rows on one line to its copy, given and returned as an
+ * SVG data URL. One rule, not an edit of each row: reading the copy of a large page back in takes
+ * seconds. It comes first and in a layer, so it wins over the page's own `!important` rules, which are
+ * in the copy too, layered or not.
  */
-export function holdLines(svgUrl: string): string {
+export function holdLines(svgUrl: string, capture: number): string {
   const content = svgUrl.indexOf('%3CforeignObject');
   if (content < 0) throw new Error('This is not a copy of the page.');
-  // `:not(#rbug)` lifts it above the page's own `!important` classes, which are in the copy too.
-  const rule = encodeURIComponent(`<style>[${LINE_MARK}]:not(#rbug){flex-wrap:nowrap!important}</style>`);
+  const rule = encodeURIComponent(`<style>@layer rbug{[${LINE_MARK}="${capture}"]{flex-wrap:nowrap!important}}</style>`);
   return svgUrl.slice(0, content) + rule + svgUrl.slice(content);
 }
 
@@ -64,6 +65,33 @@ export function onOneLine(boxes: Box[], column = false): boolean {
   if (boxes.length < 2) return false;
   const [start, end] = column ? ['left', 'right'] as const : ['top', 'bottom'] as const;
   return Math.max(...boxes.map((b) => b[start])) < Math.min(...boxes.map((b) => b[end]));
+}
+
+/**
+ * The boxes of everything a flex container lays out: its elements, its bare text, and the children of
+ * an item with `display: contents`. Null when it also lays out `::before` or `::after`, which can't be
+ * measured.
+ */
+function itemBoxes(container: Element): Box[] | null {
+  for (const pseudo of ['::before', '::after']) {
+    const { content, position } = getComputedStyle(container, pseudo);
+    if (content !== 'none' && content !== 'normal' && position !== 'absolute' && position !== 'fixed') return null;
+  }
+  const boxes: Box[] = [];
+  for (const node of Array.from(container.childNodes)) {
+    if (node instanceof Element) {
+      const { display } = getComputedStyle(node);
+      if (display === 'none') continue;
+      const inner = display === 'contents' ? itemBoxes(node) : [node.getBoundingClientRect()];
+      if (!inner) return null;
+      boxes.push(...inner);
+    } else if (node instanceof Text && node.data.trim()) {
+      const range = document.createRange();
+      range.selectNode(node);
+      boxes.push(range.getBoundingClientRect());
+    }
+  }
+  return boxes;
 }
 
 /**
@@ -78,11 +106,8 @@ function linesToHold(): HTMLElement[] {
     const style = getComputedStyle(el);
     if (style.flexWrap !== 'wrap' || !style.display.endsWith('flex')) return false;
     if (style.alignContent !== 'normal' && style.alignContent !== 'stretch') return false;
-    // An item with `display: contents` has no box: its children are the ones on the line.
-    const boxes = Array.from(el.children)
-      .flatMap((item) => getComputedStyle(item).display === 'contents' ? Array.from(item.children) : [item])
-      .map((item) => item.getBoundingClientRect()).filter((b) => b.width && b.height);
-    return onOneLine(boxes, style.flexDirection.startsWith('column'));
+    const boxes = itemBoxes(el);
+    return !!boxes && onOneLine(boxes, style.flexDirection.startsWith('column'));
   });
 }
 
@@ -182,6 +207,7 @@ export class CaptureFailed extends Error {
   }
 }
 
+let captures = 0;
 let lastStats: CaptureStats | null = null;
 /**
  * The most recent capture's stats. Prefer `captureScreenshotWithStats`, whose stats belong to that
@@ -236,9 +262,10 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
   };
   const marked: HTMLElement[] = [];
   const lines: HTMLElement[] = [];
+  const capture = ++captures;
   const copy = async () => {
     const svgUrl = await toSvg(root, options);
-    return lines.length ? holdLines(svgUrl) : svgUrl;
+    return lines.length ? holdLines(svgUrl, capture) : svgUrl;
   };
   /** The first try keeps the marked rows on one line. If that fails or comes out blank, the next is html-to-image's own picture. */
   const plainPicture = async (attempt: number): Promise<Blob | null> => {
@@ -267,7 +294,7 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
     try {
       for (const el of linesToHold()) {
         lines.push(el);
-        el.setAttribute(LINE_MARK, '');
+        el.setAttribute(LINE_MARK, String(capture));
       }
     } catch { /* a wrapped row is better than no picture */ }
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {

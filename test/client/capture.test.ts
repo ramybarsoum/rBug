@@ -24,13 +24,13 @@ test('onOneLine: a row whose items share a line, whatever their heights; a wrapp
 
 test('holdLines: the copy gets one rule for its marked rows, before the page content, and nothing else changes', () => {
   const prefix = 'data:image/svg+xml;charset=utf-8,';
-  const page = `<foreignObject width="100%"><div ${LINE_MARK}="" style="flex-wrap: wrap;">100% &amp; foreignObject</div></foreignObject></svg>`;
-  const held = holdLines(prefix + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg">' + page));
+  const page = `<foreignObject width="100%"><div ${LINE_MARK}="3" style="flex-wrap: wrap;">100% &amp; foreignObject</div></foreignObject></svg>`;
+  const held = holdLines(prefix + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg">' + page), 3);
   expect(held.startsWith(prefix)).toBe(true);
   expect(decodeURIComponent(held.slice(prefix.length))).toBe(
-    `<svg xmlns="http://www.w3.org/2000/svg"><style>[${LINE_MARK}]:not(#rbug){flex-wrap:nowrap!important}</style>${page}`,
+    `<svg xmlns="http://www.w3.org/2000/svg"><style>@layer rbug{[${LINE_MARK}="3"]{flex-wrap:nowrap!important}}</style>${page}`,
   );
-  expect(() => holdLines(prefix + '%3Csvg%2F%3E')).toThrow();
+  expect(() => holdLines(prefix + '%3Csvg%2F%3E', 3)).toThrow();
 });
 
 const area = (mark: string | null, kids: Array<{ transform: string; position: string }>): MarkedArea & { attrs: Record<string, string> } => {
