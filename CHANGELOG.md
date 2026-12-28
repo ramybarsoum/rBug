@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.11
+
+- Rows are now kept on one line in the copy of the page, never on the page itself. 0.5.9 and 0.5.10 held them on the live page while the picture was made, so a picture that stalled (an image that never loads) left those rows unable to wrap, even after the reporter pressed Skip, and one that failed halfway could leave them that way for good and make no picture. Finding the rows still checks the page's layout once, and puts it back before the browser draws anything. A failure there no longer costs the picture. Safari and iPhone browsers skip the step, since they never had the flaw. Update from 0.5.9 and 0.5.10.
+
 ## 0.5.10
 
 - Fixed a mistake in 0.5.9. A row that may wrap and is placed with `align-content` or `wrap-reverse` inside a taller container moved while the picture was made, in the picture and for a moment on the page. Each row is now measured again after it is held on one line, and a row whose items moved is left as it was. Update from 0.5.9.

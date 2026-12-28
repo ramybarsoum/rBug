@@ -44,6 +44,20 @@ export function shiftMarkedAreas(areas: ArrayLike<MarkedArea>): void {
   }
 }
 
+/** The attribute that tells the copy to keep this row on one line. */
+export const LINE_MARK = 'data-rbug-line';
+
+/**
+ * Adds the rule that keeps marked rows on one line to a copy, given and returned as an SVG data URL.
+ * One rule, not an edit of each row: reading the copy of a large page back in takes seconds.
+ */
+export function holdLines(svgUrl: string): string {
+  const content = svgUrl.indexOf('%3CforeignObject');
+  if (content < 0) throw new Error('This is not a copy of the page.');
+  const rule = encodeURIComponent(`<style>[${LINE_MARK}]{flex-wrap:nowrap!important}</style>`);
+  return svgUrl.slice(0, content) + rule + svgUrl.slice(content);
+}
+
 /** True when every box is on one line: across for a row, down for a column. */
 export function onOneLine(boxes: Box[], column = false): boolean {
   if (boxes.length < 2) return false;
@@ -68,12 +82,13 @@ function boxesIn(container: Element, items: Element[]): Box[] {
 }
 
 /**
- * The copy gets every width rounded, so a wrapping row that fits exactly can lose its last item to a
- * second line and show a layout bug the page doesn't have. Items that are on one line may not wrap
- * while the picture is made. A row whose items would move without wrapping (`align-content`,
- * `wrap-reverse`) is left as it is, so the page looks the same throughout. Returns the undo.
+ * The rows the copy must keep on one line. The copy gets every width rounded, so a wrapping row that
+ * fits exactly can lose its last item to a second line and show a layout bug the page doesn't have.
+ * A row whose items would move without wrapping (`align-content`, `wrap-reverse`) is not one of them.
+ * Finding that out holds the rows for a moment on the page: measured and put back before this returns,
+ * so nothing is painted and no later step, slow or failed, can leave a row changed.
  */
-function keepLines(): () => void {
+function linesToHold(): HTMLElement[] {
   const rows = Array.from(document.querySelectorAll<HTMLElement>('body *')).flatMap((el) => {
     const style = getComputedStyle(el);
     if (style.flexWrap === 'nowrap' || !style.display.endsWith('flex')) return [];
@@ -85,13 +100,20 @@ function keepLines(): () => void {
     if (!onOneLine(before, style.flexDirection.startsWith('column'))) return [];
     const value = el.style.getPropertyValue('flex-wrap');
     const priority = el.style.getPropertyPriority('flex-wrap');
-    return [{ el, items, before, undo: () => el.style.setProperty('flex-wrap', value, priority) }];
+    return [{ el, items, before, value, priority, unstyled: !el.hasAttribute('style') }];
   });
-  for (const { el } of rows) el.style.setProperty('flex-wrap', 'nowrap', 'important');
-  // Measure them all before letting any go, so one row's undo can't change another's answer.
-  const moved = rows.filter(({ el, items, before }) => !sameLayout(before, boxesIn(el, items)));
-  for (const { undo } of moved) undo();
-  return () => { for (const { undo } of rows) undo(); };
+  try {
+    for (const { el } of rows) el.style.setProperty('flex-wrap', 'nowrap', 'important');
+    return rows.filter(({ el, items, before }) => sameLayout(before, boxesIn(el, items))).map(({ el }) => el);
+  } finally {
+    for (const { el, value, priority, unstyled } of rows) {
+      try {
+        el.style.setProperty('flex-wrap', value, priority);
+        // Read first: Chrome writes the attribute late, and removing one it hasn't written leaves `style=""`.
+        if (unstyled && el.hasAttribute('style')) el.removeAttribute('style');
+      } catch { /* keep putting the rest back */ }
+    }
+  }
 }
 
 let captureLib: Promise<typeof import('html-to-image')> | null = null;
@@ -169,10 +191,10 @@ async function looksBlank(blob: Blob | null): Promise<boolean> {
 
 /**
  * Captures exactly what is on screen: the viewport at the current scroll position, including inner
- * scroll areas. The live page is not moved: scrolled areas only get a temporary data attribute, and
- * rows that fit on one line a temporary `flex-wrap`, both removed afterwards. With no scrolled area it is the plain capture rbug has always used; with one,
- * the shifted copy is used only when it renders, else the plain capture. Overlays marked
- * `data-rbug-overlay` and password fields are left out.
+ * scroll areas. The live page is not moved: scrolled areas, and rows the copy must keep on one line,
+ * only get a temporary data attribute, removed afterwards. With no scrolled area it is the plain
+ * capture; with one, the shifted copy is used only when it renders, else the plain capture. WebKit
+ * always gets the plain capture. Overlays marked `data-rbug-overlay` and password fields are left out.
  */
 /** How a capture went: how long it took, which path made the picture, and how many tries. */
 export interface CaptureStats {
@@ -242,13 +264,26 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
       // screen, and a screenshot that misses it is worse than a slower one.
       !(node instanceof Element && node.matches('[data-rbug-overlay], [data-bug-app-overlay], input[type="password"]')),
   };
+  const marked: HTMLElement[] = [];
+  const lines: HTMLElement[] = [];
+  const copy = async () => {
+    const svgUrl = await toSvg(root, options);
+    return lines.length ? holdLines(svgUrl) : svgUrl;
+  };
+  const draw = (img: HTMLImageElement) => drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
+  const plainPicture = async (): Promise<Blob | null> => {
+    if (lines.length) {
+      try { return await draw(await loadImage(await copy())); } catch { /* a wrapped row is better than no picture */ }
+    }
+    return toBlob(root, { ...options, pixelRatio: ratio });
+  };
   // The plain capture, checked: WebKit can paint it blank on a cold first try, so it gets three
   // tries, and a capture that is still blank is not attached at all.
   // Three tries (WebKit can paint a cold first render blank); a capture still blank is not attached.
   const plain = async (path: CaptureStats['path'] = 'plain'): Promise<{ file: File; stats: CaptureStats }> => {
     for (let attempt = 0; attempt < 3; attempt++) {
       attempts++;
-      const blob = await toBlob(root, { ...options, pixelRatio: ratio });
+      const blob = await plainPicture();
       if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), path);
       await frame();
     }
@@ -257,27 +292,32 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
     throw new CaptureFailed(failure);
   };
 
-  const marked: HTMLElement[] = [];
-  let wrapAgain = () => {};
+  // WebKit doesn't wrap those rows, and scrolled panels show at their top there.
+  if (isWebKit(navigator.userAgent)) return plain();
   try {
-    wrapAgain = keepLines();
+    try {
+      for (const el of linesToHold()) {
+        lines.push(el);
+        el.setAttribute(LINE_MARK, '');
+      }
+    } catch { /* a wrapped row is better than no picture */ }
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
       if (el.scrollTop || el.scrollLeft) {
         marked.push(el);
         el.setAttribute(SCROLL_MARK, `${el.scrollTop},${el.scrollLeft}`);
       }
     }
-    if (!marked.length || isWebKit(navigator.userAgent)) return await plain();
+    if (!marked.length) return await plain();
     // Any failure in the shifted copy (parse, render, read back, encode) falls back to the plain one.
     try {
       attempts++;
-      const svgUrl = await toSvg(root, options);
+      const svgUrl = await copy();
       const prefix = 'data:image/svg+xml;charset=utf-8,';
       const doc = new DOMParser().parseFromString(decodeURIComponent(svgUrl.slice(prefix.length)), 'image/svg+xml');
       if (!doc.querySelector('parsererror')) {
         shiftMarkedAreas(doc.querySelectorAll(`[${SCROLL_MARK}]`) as unknown as ArrayLike<MarkedArea>);
         const img = await loadImage(prefix + encodeURIComponent(new XMLSerializer().serializeToString(doc)));
-        const blob = await drawn(img, Math.round(innerWidth * ratio), Math.round(innerHeight * ratio));
+        const blob = await draw(img);
         if (!(await looksBlank(blob))) return done(pngFile(blob, 'bug-screenshot.png'), 'shifted');
       }
     } catch {
@@ -285,9 +325,10 @@ export async function captureScreenshotWithStats(): Promise<{ file: File; stats:
     }
     return await plain('plain-after-shifted');
   } finally {
-    wrapAgain();
-    for (const el of marked) {
-      try { el.removeAttribute(SCROLL_MARK); } catch { /* keep removing the rest */ }
+    for (const [mark, els] of [[SCROLL_MARK, marked], [LINE_MARK, lines]] as const) {
+      for (const el of els) {
+        try { el.removeAttribute(mark); } catch { /* keep removing the rest */ }
+      }
     }
   }
 }
